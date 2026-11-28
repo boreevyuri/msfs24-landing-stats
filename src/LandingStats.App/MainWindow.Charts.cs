@@ -33,8 +33,8 @@ public partial class MainWindow
         // Grid owns the original star/min/max sizing. Only changed row geometry
         // invalidates the detached chart scene; ordinary hover leaves WPF alone.
         LandingContent.LayoutUpdated += (_, __) => ChartPanel.SetLaneHeights(
-            _showReplay ? 0 : MainChartRow.ActualHeight, GChartRow.ActualHeight,
-            _showReplay ? 0 : AltitudeChartRow.ActualHeight, TimelineRow.ActualHeight);
+            MainChartHidden ? 0 : MainChartRow.ActualHeight, GChartRow.ActualHeight,
+            MainChartHidden ? 0 : AltitudeChartRow.ActualHeight, TimelineRow.ActualHeight);
         RefreshChartVisibility();
     }
 

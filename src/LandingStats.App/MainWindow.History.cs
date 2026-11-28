@@ -261,6 +261,8 @@ public partial class MainWindow
                 // chart zoom or the user's isolated series.
                 DataContext = null;
                 DataContext = selectedDetail;
+                // Runway designation and geometry can arrive after the first presentation.
+                DistanceView.SetRecord(selectedDetail, contacts);
                 if (!_presentedReplayRunways.SequenceEqual(contacts.Select(record => record.RunwayGeometry)))
                 {
                     var replayTime = ReplayView.CurrentTimeSeconds;

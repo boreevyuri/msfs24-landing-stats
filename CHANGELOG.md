@@ -4,6 +4,10 @@ All notable changes to MSFS Landing Stats are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Distance tab: touchdown position against the threshold, aiming point, target zone and touchdown zone, with a runway plan, approach profile, threshold crossing height and remaining runway.
+
 ### Fixed
 
 - Dashboard reindexing repeatedly read large cached reports and paused while work remained queued. Valid summaries and flight analytics are now reused independently when only one component needs updating.

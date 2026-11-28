@@ -25,6 +25,9 @@
                 <DataTrigger Binding="{Binding IsChecked, ElementName=ReconstructionTab}" Value="True">
                     <Setter Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding IsChecked, ElementName=DistanceTab}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="NonReplayLaneRowStyle" TargetType="RowDefinition">
@@ -33,6 +36,10 @@
             <Setter Property="MaxHeight" Value="100" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding IsChecked, ElementName=ReconstructionTab}" Value="True">
+                    <Setter Property="Height" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsChecked, ElementName=DistanceTab}" Value="True">
                     <Setter Property="Height" Value="0" />
                     <Setter Property="MinHeight" Value="0" />
                 </DataTrigger>
@@ -1088,6 +1095,7 @@
                         <RadioButton Content="{DynamicResource Chart.TabAttitude}" Tag="Attitude" GroupName="ChartMode" Style="{StaticResource ChartTabStyle}" Checked="OnChartModeChanged" />
                         <RadioButton Content="{DynamicResource Chart.TabPower}" Tag="Power" GroupName="ChartMode" Style="{StaticResource ChartTabStyle}" Checked="OnChartModeChanged" />
                         <RadioButton Content="{DynamicResource Chart.TabGear}" Tag="Gear" GroupName="ChartMode" Style="{StaticResource ChartTabStyle}" Checked="OnChartModeChanged" />
+                        <RadioButton x:Name="DistanceTab" Content="{DynamicResource Chart.TabDistance}" Tag="Distance" GroupName="ChartMode" Style="{StaticResource ChartTabStyle}" Checked="OnChartModeChanged" />
                     </StackPanel>
                     <TextBlock Grid.Column="2" x:Name="MainChartDescription" Text="{DynamicResource Chart.DescriptionVertical}"
                                Foreground="{StaticResource SubtleTextBrush}" FontSize="11" VerticalAlignment="Bottom" Margin="0,0,0,10" />
@@ -1098,6 +1106,10 @@
 
                 <Grid x:Name="ReplayPanel" Grid.Row="4" Visibility="Collapsed" Margin="24,12,24,6">
                     <controls:LandingReplayView x:Name="ReplayView" />
+                </Grid>
+                <!-- No left margin: the distance plot shares the lanes' 96 px label column below. -->
+                <Grid x:Name="DistancePanel" Grid.Row="4" Visibility="Collapsed" Margin="0,12,24,6">
+                    <controls:LandingDistanceView x:Name="DistanceView" />
                 </Grid>
 
                 <Image Grid.Row="{Binding (Grid.Row), ElementName=ChartPanel}"

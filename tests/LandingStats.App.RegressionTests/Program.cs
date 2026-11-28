@@ -86,6 +86,8 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--live-source-probe") return LiveSourceProbe.Run(args[1]);
         if (args.Length == 2 && args[0] == "--live-stream-probe") return LiveStreamFreshnessProbe.Run(args[1]);
         if (args.Length == 2 && args[0] == "--live-runtime-probe") return LiveRuntimeRecoveryProbe.Run(args[1]);
+        if (args.Length == 3 && args[0] == "--distance-preview")
+        { _ = new System.Windows.Application(); LocalizationManager.Apply("en"); return LandingDistanceRegressionTests.Preview(args[1], args[2]); }
         if (args.Length == 3 && args[0] == "--external-fixture") return ExternalApplicationRegressionTests.Fixture(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--guardian-fixture") return GuardianRegressionTests.Fixture(args[1], args[2]);
         if (args.Length == 5 && args[0] == "--guardian-update-helper") return GuardianUpdateRegressionTests.Helper(args[1], args[2], args[3], args[4]);
@@ -354,6 +356,7 @@ internal static class Program
         Run("replay surface footprint finds exact terrain and pavement maxima", ReplaySurfaceFootprintRegressionTests.RunAll);
         Run("legacy Controls and 3D tabs follow recorded data and preserve selection", ReplayTabRegressionTests.RunAll);
         Run("3D replay pose, projection, gaps and legacy guards", LandingReplayRegressionTests.RunAll);
+        Run("runway distance measures touchdown against threshold, aiming point and touchdown zone", LandingDistanceRegressionTests.RunAll);
         Run("3D aircraft immutable geometry, silhouette and outward normals", ReplayAircraftModelRegressionTests.RunAll);
         Run("3D contact marker and visual suspension preserve recorded motion", ReplayGearRegistrationTests.RunAll);
         Run("3D replay storage, cloud backup and legacy compatibility", LandingReplayStorageRegressionTests.RunAll);

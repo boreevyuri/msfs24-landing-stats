@@ -96,6 +96,7 @@ public partial class MainWindow
         _googleDriveAuthorizationCancellation?.Cancel();
         Loaded -= OnWindowLoaded;
         ReplayView.TimeChanged -= OnChartHoverTimeChanged;
+        DistanceView.HoverTimeChanged -= OnChartHoverTimeChanged;
         ChartPanel.HoverTimeChanged -= OnChartHoverTimeChanged;
         ChartPanel.ZoomRangeSelected -= OnChartZoomRangeSelected;
 
