@@ -27,9 +27,10 @@ internal sealed class LandingReplayRunwayOffset
         var runway = record.RunwayGeometry;
         if (runway == null || !runway.HasValidGeometry || runway.IsWater)
         { journal?.Record(0, "replay.runway_offset", "no_runway_reference", "No valid non-water runway; lateral offset and runway-relative yaw are unavailable."); return false; }
-        var angle = runway.HeadingTrueDegrees * Math.PI / 180;
-        var forward = new Vector3D(Math.Sin(angle), 0, -Math.Cos(angle));
-        var right = new Vector3D(Math.Cos(angle), 0, Math.Sin(angle));
+        // The facility heading is true at the runway centre, not at the scene
+        // origin (the contact): carry it across the meridian convergence.
+        var forward = track.ProjectGeoDirection(runway.LatitudeDegrees, runway.LongitudeDegrees, runway.HeadingTrueDegrees);
+        var right = new Vector3D(-forward.Z, 0, forward.X);
         var primary = Matches(record.Runway, runway.PrimaryName);
         var secondary = Matches(record.Runway, runway.SecondaryName);
         if (primary && secondary)

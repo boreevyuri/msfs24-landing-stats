@@ -9,6 +9,7 @@ All notable changes to MSFS Landing Stats are documented in this file.
 - Dashboard reindexing repeatedly read large cached reports and paused while work remained queued. Valid summaries and flight analytics are now reused independently when only one component needs updating.
 - Background archive indexing left spare CPU capacity unused during rebuilds. It now uses idle CPU with lower scheduling priority than telemetry ingestion.
 - Dashboard indexing could restart repeatedly after exhausting its memory allocation. Intermediate archive data is released earlier, and the dashboard has more memory available for active calculations.
+- The 3D replay runway axis was slightly rotated away from the real centreline, more at higher latitudes and on east–west runways, shifting the runway-axis distance by up to about half a metre at the far end of a long runway. The axis, rendered runway and markings now follow the facility centreline.
 
 ## [1.0.1] - 2026-11-15
 

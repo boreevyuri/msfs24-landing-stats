@@ -117,6 +117,27 @@ public sealed class LandingReplayTrack
             Math.Sin(elevation) * distance, -Math.Cos(angle) * Math.Cos(elevation) * distance);
     }
 
+    /// <summary>
+    /// Horizontal unit direction, in this scene, of a true heading measured at a
+    /// geographic point. True north converges between that point and the scene
+    /// origin, so a heading laid off with the origin's north is rotated by about
+    /// Δlongitude·sin(latitude): kilometres from the origin that skews a line by
+    /// decimetres.
+    /// </summary>
+    public Vector3D ProjectGeoDirection(double latitudeDegrees, double longitudeDegrees, double headingTrueDegrees)
+    {
+        var latitude = latitudeDegrees * Math.PI / 180; var longitude = longitudeDegrees * Math.PI / 180;
+        var heading = headingTrueDegrees * Math.PI / 180;
+        var east = new Vector3D(-Math.Sin(longitude), Math.Cos(longitude), 0);
+        var north = new Vector3D(-Math.Sin(latitude) * Math.Cos(longitude), -Math.Sin(latitude) * Math.Sin(longitude), Math.Cos(latitude));
+        var direction = east * Math.Sin(heading) + north * Math.Cos(heading);
+        var sceneEast = -Math.Sin(_longitude) * direction.X + Math.Cos(_longitude) * direction.Y;
+        var sceneNorth = -Math.Sin(_latitude) * Math.Cos(_longitude) * direction.X -
+                         Math.Sin(_latitude) * Math.Sin(_longitude) * direction.Y + Math.Cos(_latitude) * direction.Z;
+        var result = new Vector3D(sceneEast, 0, -sceneNorth); result.Normalize();
+        return result;
+    }
+
     private static Vector3D EarthPosition(double latitude, double longitude)
     {
         const double radius = 6378137;

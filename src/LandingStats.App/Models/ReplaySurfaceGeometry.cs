@@ -226,9 +226,9 @@ internal sealed class ReplaySurfaceGeometry
         public RunwayProfile(LandingReplayTrack track, RunwayFacility runway, TelemetryDecisionJournal? journal)
         {
             _center = track.ProjectGeo(runway.LatitudeDegrees, runway.LongitudeDegrees, runway.AltitudeMeters / LandingReplayTrack.FeetToMeters);
-            var angle = runway.HeadingTrueDegrees * Math.PI / 180;
-            _forward = new Vector3D(Math.Sin(angle), 0, -Math.Cos(angle));
-            _right = new Vector3D(Math.Cos(angle), 0, Math.Sin(angle));
+            // Same centre-true axis as the lateral-offset readout.
+            _forward = track.ProjectGeoDirection(runway.LatitudeDegrees, runway.LongitudeDegrees, runway.HeadingTrueDegrees);
+            _right = new Vector3D(-_forward.Z, 0, _forward.X);
             HalfLength = runway.LengthMeters / 2; HalfWidth = runway.WidthMeters / 2;
             _samples = track.Frames.Where(f => Math.Abs(Vector3D.DotProduct(f.Ground - _center, _right)) <= HalfWidth)
                 .Select(f => (Station: Vector3D.DotProduct(f.Ground - _center, _forward), Height: f.Ground.Y))

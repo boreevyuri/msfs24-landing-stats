@@ -29,7 +29,10 @@ internal static class LandingReplaySurfaceRegressionTests
             var originalPositions = track!.Frames.Select(f => f.Position).ToArray();
             var surface = LandingReplaySurface.Build(track, runway);
             var center = track.ProjectGeo(runway.LatitudeDegrees, runway.LongitudeDegrees, runway.AltitudeMeters / LandingReplayTrack.FeetToMeters).ToWpf();
-            var forward = Forward(heading); var right = Right(heading);
+            // The rendered footprint axis: the facility heading carried from the runway centre.
+            var forward = track.ProjectGeoDirection(runway.LatitudeDegrees, runway.LongitudeDegrees, heading).ToWpf();
+            var right = new Vector3D(-forward.Z, 0, forward.X);
+            Near(Vector3D.AngleBetween(forward, Forward(heading)), 0, .0001, "at the equator the centre-true axis is the scene heading");
             Near(surface.Pavement.Positions.Max(p => Vector3D.DotProduct(p - center, right)) -
                 surface.Pavement.Positions.Min(p => Vector3D.DotProduct(p - center, right)), width, .000001,
                 "rendered lateral width exactly matches native metres, not a standard-size approximation");
