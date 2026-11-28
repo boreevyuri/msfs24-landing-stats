@@ -48,6 +48,9 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, LandingRecord> _loadedDetails = new Dictionary<string, LandingRecord>(StringComparer.Ordinal);
     private bool _showFullApproach;
     private bool _showReplay;
+    private bool _showDistance;
+    // The 3D replay and the runway distance view replace the main chart and the altitude lane.
+    private bool MainChartHidden => _showReplay || _showDistance;
     private int? _mainIsolatedSeriesIndex;
     private bool _changingLanguageSelection;
     private bool _changingAutoStartSelection;
@@ -106,6 +109,7 @@ public partial class MainWindow : Window
         VersionAuthorRun.Text = $"v{version?.Major ?? 0}.{version?.Minor ?? 0}.{version?.Build ?? 0} · {company}";
         _versionAuthorBase = VersionAuthorRun.Text;
         ReplayView.TimeChanged += OnChartHoverTimeChanged;
+        DistanceView.HoverTimeChanged += OnChartHoverTimeChanged;
         ChartPanel.HoverTimeChanged += OnChartHoverTimeChanged;
         ChartPanel.ZoomRangeSelected += OnChartZoomRangeSelected;
         InitializeChartPresentation();
@@ -243,6 +247,7 @@ public partial class MainWindow : Window
         DataContext = detail;
         ChartPanel.Record = detail;
         ReplayView.SetRecord(detail, replayContacts);
+        DistanceView.SetRecord(detail, replayContacts);
         UpdateControlTab(ReplayView.IsPlaybackAvailable, ReconstructionTab, ControlsTab);
         if (!sameRecord)
         {
@@ -272,6 +277,7 @@ public partial class MainWindow : Window
             if (!ReferenceEquals(sender, ReplayView)) ReplayView.SetTime(time.Value);
         }
         ChartPanel.SetHoverTime(time);
+        DistanceView.SetHoverTime(time);
     }
 
     private void OnChartZoomRangeSelected(object? sender, LandingChartZoomEventArgs eventArgs)
@@ -287,7 +293,8 @@ public partial class MainWindow : Window
         LandingChart.NormalizeZoomRange((DataContext as LandingRecord)?.Series, ref startSeconds, ref endSeconds);
         _zoomStartSeconds = startSeconds;
         _zoomEndSeconds = endSeconds;
-        ChartPanel.SetZoomRange(_showReplay ? null : startSeconds, _showReplay ? null : endSeconds);
+        // Spatial views use the whole recording, so their lanes show its full time range.
+        ChartPanel.SetZoomRange(MainChartHidden ? null : startSeconds, MainChartHidden ? null : endSeconds);
         ChartWindowButton.IsEnabled = DataContext is LandingRecord chartRecord && chartRecord.Series.Count > 1;
         if (startSeconds.HasValue && endSeconds.HasValue)
         {
@@ -413,6 +420,7 @@ public partial class MainWindow : Window
         DataContext = null;
         ChartPanel.Record = null;
         ReplayView.Record = null;
+        DistanceView.SetRecord(null);
         UpdateControlTab(false, ReconstructionTab, ControlsTab);
         ApplyZoom(null, null);
     }
@@ -1141,6 +1149,7 @@ public partial class MainWindow : Window
 
         UpdateHistoryPresentation(LandingHistoryList.Items.Count);
         ReplayView.RefreshLocalization();
+        DistanceView.RefreshLocalization();
         ChartPanel.RefreshLocalization();
         UpdateChartDescription(ChartPanel.Mode);
         UpdateMainLegend(ChartPanel.Mode);
@@ -1181,16 +1190,21 @@ public partial class MainWindow : Window
         }
 
         var replay = modeName == "Reconstruction";
-        if (!replay && !Enum.TryParse(modeName, out LandingChartMode _)) return;
+        var distance = modeName == "Distance";
+        if (!replay && !distance && !Enum.TryParse(modeName, out LandingChartMode _)) return;
         _showReplay = replay;
+        _showDistance = distance;
+        var hidden = MainChartHidden;
         ReplayPanel.Visibility = replay ? Visibility.Visible : Visibility.Collapsed;
-        ChartPanel.SetReplayVisible(replay);
-        Grid.SetRow(ChartPanel, replay ? 5 : 4);
-        Grid.SetRowSpan(ChartPanel, replay ? 3 : 4);
-        Grid.SetRow(ChartRenderingError, replay ? 5 : 4);
-        Grid.SetRowSpan(ChartRenderingError, replay ? 3 : 4);
-        ChartWindowButton.Visibility = replay ? Visibility.Collapsed : Visibility.Visible;
-        var mode = replay ? ChartPanel.Mode : (LandingChartMode)Enum.Parse(typeof(LandingChartMode), modeName);
+        DistancePanel.Visibility = distance ? Visibility.Visible : Visibility.Collapsed;
+        // The native chart keeps only the G lane and timeline under either view.
+        ChartPanel.SetReplayVisible(hidden);
+        Grid.SetRow(ChartPanel, hidden ? 5 : 4);
+        Grid.SetRowSpan(ChartPanel, hidden ? 3 : 4);
+        Grid.SetRow(ChartRenderingError, hidden ? 5 : 4);
+        Grid.SetRowSpan(ChartRenderingError, hidden ? 3 : 4);
+        ChartWindowButton.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+        var mode = hidden ? ChartPanel.Mode : (LandingChartMode)Enum.Parse(typeof(LandingChartMode), modeName);
         ChartPanel.Mode = mode;
         ChartPanel.SetIsolatedSeries(null);
         _mainIsolatedSeriesIndex = null;
@@ -1202,6 +1216,7 @@ public partial class MainWindow : Window
 
     private void UpdateChartDescription(LandingChartMode mode)
     {
+        MainChartDescription.ToolTip = null;
         if (!_chartPresentationAvailable)
         {
             MainChartDescription.Text = LocalizationManager.Text("Chart.RenderingUnavailable");
@@ -1210,6 +1225,17 @@ public partial class MainWindow : Window
         if (_showReplay)
         {
             MainChartDescription.Text = string.Empty;
+            return;
+        }
+        if (_showDistance)
+        {
+            // The method notes are long; keep them in the description's tooltip.
+            MainChartDescription.Text = LocalizationManager.Text("Chart.DescriptionDistance");
+            MainChartDescription.ToolTip = new TextBlock
+            {
+                Text = LocalizationManager.Text("Distance.Hint"),
+                Style = (Style)FindResource("InfoToolTipTextStyle"),
+            };
             return;
         }
         var record = DataContext as LandingRecord;
@@ -1252,6 +1278,11 @@ public partial class MainWindow : Window
         {
             MainLegendPanel.Children.Clear();
             MainLegendSeparator.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_showDistance)
+        {
+            UpdateDistanceLegend();
             return;
         }
         string[] labels;
@@ -1364,6 +1395,41 @@ public partial class MainWindow : Window
             };
             button.Click += OnMainLegendClick;
             MainLegendPanel.Children.Add(button);
+        }
+    }
+
+    private void UpdateDistanceLegend()
+    {
+        // Reference legend only: the distance view has no isolatable series.
+        // Zones are labelled in the plot itself.
+        var items = new (string Key, Brush Brush, bool Dashed)[]
+        {
+            ("Distance.LegendFlight", LandingChart.SeriesBrushAt(0), false),
+            ("Distance.LegendGround", LandingChart.SeriesBrushAt(1), false),
+            ("Distance.LegendGlidePath", LandingChart.SeriesBrushAt(2), true),
+        };
+        MainLegendPanel.Children.Clear();
+        MainLegendSeparator.Visibility = Visibility.Visible;
+        for (var index = 0; index < items.Length; index++)
+        {
+            var item = items[index];
+            var swatch = new Line
+            {
+                X1 = 0, X2 = 14, Y1 = 0, Y2 = 0, Stroke = item.Brush, StrokeThickness = 2,
+                StrokeDashArray = item.Dashed ? new DoubleCollection { 4, 3 } : null,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            // The bottom margin matches the legend buttons' padding.
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(index == 0 ? 0 : 22, 0, 0, 10) };
+            content.Children.Add(swatch);
+            content.Children.Add(new TextBlock
+            {
+                Text = LocalizationManager.Text(item.Key),
+                FontSize = 11,
+                Foreground = (Brush)FindResource("MutedTextBrush"),
+                Margin = new Thickness(7, 0, 0, 0),
+            });
+            MainLegendPanel.Children.Add(content);
         }
     }
 

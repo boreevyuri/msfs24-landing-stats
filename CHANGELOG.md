@@ -4,6 +4,10 @@ All notable changes to MSFS Landing Stats are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Distance tab: touchdown position against the threshold, aiming point, target zone and touchdown zone, with a runway plan, approach profile, threshold crossing height and remaining runway.
+
 ### Fixed
 
 - The 3D replay runway axis was slightly rotated away from the real centreline, more at higher latitudes and on east–west runways, shifting the runway-axis distance by up to about half a metre at the far end of a long runway. The axis, rendered runway and markings now follow the facility centreline, and the aircraft heading and runway-relative yaw use the same reference.
