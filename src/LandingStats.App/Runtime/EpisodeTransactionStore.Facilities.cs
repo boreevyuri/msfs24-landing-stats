@@ -83,18 +83,30 @@ internal sealed partial class EpisodeTransactionStore
         if (gzip.ReadByte() != -1) throw new InvalidDataException("Trailing facility data.");
         return new RuntimeFinalFacilities(data.Id, data.Facilities.Restore(data.Ordinal, approach), data.Decisions.Restore().Snapshot());
     }
-    public ProcessedEpisode CommitReport(EpisodeWorkManifest manifest, ProcessedEpisode result, LandingRepository repository, object repositoryGate)
+    /// <param name="reportEngine">The engine that built <paramref name="result"/> when it is not the
+    /// episode's retained engine; its analysis and measurements keep their original provenance.</param>
+    public ProcessedEpisode CommitReport(EpisodeWorkManifest manifest, ProcessedEpisode result, LandingRepository repository, object repositoryGate,
+        string? reportEngine = null)
     {
         using var change = Acquire(manifest);
         if (manifest.Stage >= EpisodeWorkStage.ReportReady) return ReadReport(manifest);
         RequireStage(manifest, EpisodeWorkStage.HistorySaved); ReadFacilities(manifest);
+        if (reportEngine != null && (!ValidHash(reportEngine) || reportEngine == manifest.Engine))
+            throw new ArgumentException("A substitute report engine must differ from the retained engine.", nameof(reportEngine));
         var path = PathFor(manifest.Id, "report.json");
-        if (!File.Exists(path)) DurableFile.WriteJson(path, new EpisodeAnalysisData
+        if (!File.Exists(path))
         {
-            Id = manifest.Id, Engine = manifest.Engine, InputHash = manifest.InputHash, FacilityHash = manifest.FacilityHash, GeometryHash = manifest.GeometryHash,
-            ReplayLike = result.ReplayLike, Airports = result.AirportFacilities.ToArray(), Records = result.Records.Select(LandingRecordFile.FromRecord).ToArray(),
-            Decisions = DecisionPersistenceData.Capture(result.Decisions)
-        });
+            // The producer is durable before its bytes: a report adopted after an
+            // interrupted commit keeps the engine that wrote it, not this attempt's.
+            var producer = reportEngine ?? "";
+            if (!string.Equals(manifest.ReportEngine ?? "", producer, StringComparison.Ordinal)) { manifest.ReportEngine = producer; Save(manifest); }
+            DurableFile.WriteJson(path, new EpisodeAnalysisData
+            {
+                Id = manifest.Id, Engine = manifest.Engine, InputHash = manifest.InputHash, FacilityHash = manifest.FacilityHash, GeometryHash = manifest.GeometryHash,
+                ReplayLike = result.ReplayLike, Airports = result.AirportFacilities.ToArray(), Records = result.Records.Select(LandingRecordFile.FromRecord).ToArray(),
+                Decisions = DecisionPersistenceData.Capture(result.Decisions)
+            });
+        }
         var committed = ReadAnalysisFile(manifest, path, report: true);
         LandingSiteMetadataPersistence.Save(repository, repositoryGate, committed.Records);
         manifest.ReportHash = Hash(path); manifest.Stage = EpisodeWorkStage.ReportReady; Save(manifest);

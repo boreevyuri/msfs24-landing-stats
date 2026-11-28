@@ -94,12 +94,24 @@ internal sealed class RetainedAnalysisExecutor
             }
             catch (LegacyGeometryProtocolException) { _legacyGeometryEngines.Add(current.Engine); }
         }
-        return await RunWorkerAsync(current.Engine, current.Id, _store.Root, finalReport ? AnalysisOperation.FinalizeReport : AnalysisOperation.Analyze, path =>
+        var substitute = finalReport && UsesCurrentEngineForReport(current, _store.Engine);
+        return await RunWorkerAsync(substitute ? _store.Engine : current.Engine, current.Id, _store.Root,
+            substitute ? AnalysisOperation.FinalizeReportWithCurrentEngine : finalReport ? AnalysisOperation.FinalizeReport : AnalysisOperation.Analyze, path =>
         {
             var analysis = EpisodeTransactionStore.ReadWorkerAnalysis(current, path, finalReport);
-            return finalReport ? _store.CommitReport(current, analysis, repository!, repositoryGate!) : _store.CommitAnalysis(current, analysis, current.Engine);
+            return finalReport ? _store.CommitReport(current, analysis, repository!, repositoryGate!, substitute ? _store.Engine : null)
+                : _store.CommitAnalysis(current, analysis, current.Engine);
         }, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// A retained engine can contain a since-fixed defect that keeps its report from
+    /// ever finishing. Once it has exhausted a full session's deadline budget, the
+    /// running engine builds the report from the committed analysis instead; the
+    /// analysis, history and measurements keep the retained engine's provenance.
+    /// </summary>
+    internal static bool UsesCurrentEngineForReport(EpisodeWorkManifest manifest, string currentEngine) =>
+        manifest.Engine != currentEngine && manifest.KnownTimeouts >= EpisodeRuntimeOwner.SessionTimeoutBudget;
     private async Task<T> RunWorkerAsync<T>(string engineIdentity, Guid entity, string inputRoot, AnalysisOperation operation, Func<string, T> commit, CancellationToken cancellationToken, string simulator = "")
     {
         var engine = ProcessingEngineLease.Open(_engines, engineIdentity);
@@ -112,7 +124,7 @@ internal sealed class RetainedAnalysisExecutor
         var episodeJob = operation != AnalysisOperation.RecoverRecording && operation != AnalysisOperation.RefreshGeometryCatalog;
         if (episodeJob)
             EpisodeTimeline.Mark(timelineRoot, entity, geometry ? EpisodeTimelinePhase.GeometryStarted :
-                operation == AnalysisOperation.FinalizeReport ? EpisodeTimelinePhase.ReportStarted : EpisodeTimelinePhase.AnalysisStarted);
+                operation == AnalysisOperation.FinalizeReport || operation == AnalysisOperation.FinalizeReportWithCurrentEngine ? EpisodeTimelinePhase.ReportStarted : EpisodeTimelinePhase.AnalysisStarted);
         return await ProcessJobExecutor.RunAsync(Path.Combine(engine.DirectoryPath, "LandingStats.WorkerHost.exe"), identity, _clock,
             new AnalysisJobMessage(job, entity, engine.Identity, inputRoot, output, operation, simulator), message =>
             {
@@ -124,7 +136,7 @@ internal sealed class RetainedAnalysisExecutor
                 var committed = commit(path);
                 if (episodeJob)
                     EpisodeTimeline.Mark(timelineRoot, entity, geometry ? EpisodeTimelinePhase.GeometryCommitted :
-                        operation == AnalysisOperation.FinalizeReport ? EpisodeTimelinePhase.ReportCommitted : EpisodeTimelinePhase.AnalysisCommitted);
+                        operation == AnalysisOperation.FinalizeReport || operation == AnalysisOperation.FinalizeReportWithCurrentEngine ? EpisodeTimelinePhase.ReportCommitted : EpisodeTimelinePhase.AnalysisCommitted);
                 return committed;
             }, cancellationToken, _fixture?.Invoke(identity.Generation), host =>
             {
