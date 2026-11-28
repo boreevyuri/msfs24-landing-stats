@@ -51,6 +51,72 @@ internal static class LandingReplayRunwayOffsetTests
         Unavailable(gap, "No direction inference across missing telemetry.");
         var cross = Record(90, 10); cross.Runway = "—"; cross.RunwayGeometry!.HeadingTrueDegrees = 0;
         Unavailable(cross, "Crossing a runway cannot establish its landing direction.");
+
+        // LS-041: the facility heading is true at the runway centre. A contact on
+        // the centreline (WGS84 normal section) 1.5 km from the centre at 60°
+        // reads zero; laying the heading off with the contact's north skewed the
+        // line by about d²·tan(latitude)/R ≈ 0.6 m.
+        foreach (var latitude in new[] { 40d, 60d, 70d, -60d })
+        foreach (var heading in new[] { 90d, 270d, 45d, 0d })
+        foreach (var along in new[] { 1500d, -1500d, 0d })
+        foreach (var lateral in new[] { 0d, 12d })
+            Near(Offset(GeoRecord(latitude, heading, along, lateral)), lateral, .02,
+                $"A point {lateral} m from the centreline, {along} m from the centre at {latitude}° on {heading}°, reads its true offset.");
+    }
+
+    /// <summary>
+    /// A track on the WGS84 normal section through the facility centre along its
+    /// true heading: the plane spanned by the centre's ellipsoid normal and that
+    /// heading. Each point is the centre plus along/lateral metres in that
+    /// tangent frame, returned to geodetic coordinates; dropping the resulting
+    /// height moves a point only millimetres sideways over a few kilometres.
+    /// </summary>
+    private static LandingRecord GeoRecord(double latitude, double heading, double alongAtContact, double lateral)
+    {
+        const double centerLongitude = 30;
+        var record = new LandingRecord { Runway = "primary", RunwayGeometry = new RunwayFacility
+        {
+            AirportIdent = "TEST", HeadingTrueDegrees = heading, LatitudeDegrees = latitude, LongitudeDegrees = centerLongitude,
+            LengthMeters = 4000, WidthMeters = 45, AltitudeMeters = 100, PrimaryName = "primary", SecondaryName = "secondary",
+        }};
+        double lat = latitude * Radians, lon = centerLongitude * Radians, course = heading * Radians;
+        var center = Ecef(lat, lon);
+        var east = (-Math.Sin(lon), Math.Cos(lon), 0d);
+        var north = (-Math.Sin(lat) * Math.Cos(lon), -Math.Sin(lat) * Math.Sin(lon), Math.Cos(lat));
+        var forward = Add(Scale(east, Math.Sin(course)), Scale(north, Math.Cos(course)));
+        var right = Add(Scale(east, Math.Cos(course)), Scale(north, -Math.Sin(course)));
+        for (var i = 0; i <= 6; i++)
+        {
+            var time = -1 + i * .25;
+            var (pointLatitude, pointLongitude) = Geodetic(Add(center, Add(Scale(forward, alongAtContact + time * 60), Scale(right, lateral))));
+            record.Series.Add(new LandingSeriesPoint
+            {
+                TimeSeconds = time, LatitudeDegrees = pointLatitude / Radians, LongitudeDegrees = pointLongitude / Radians,
+                PlaneAltitudeFeet = 350, GroundAltitudeFeet = 328, HeadingTrueDegrees = heading,
+            });
+        }
+        return record;
+    }
+
+    private const double Radians = Math.PI / 180, SemiMajor = 6378137, EccentricitySquared = 0.0066943799901413165;
+    private static (double X, double Y, double Z) Add((double X, double Y, double Z) a, (double X, double Y, double Z) b) => (a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    private static (double X, double Y, double Z) Scale((double X, double Y, double Z) a, double s) => (a.X * s, a.Y * s, a.Z * s);
+    private static (double X, double Y, double Z) Ecef(double latitude, double longitude)
+    {
+        var n = SemiMajor / Math.Sqrt(1 - EccentricitySquared * Math.Sin(latitude) * Math.Sin(latitude));
+        return (n * Math.Cos(latitude) * Math.Cos(longitude), n * Math.Cos(latitude) * Math.Sin(longitude), n * (1 - EccentricitySquared) * Math.Sin(latitude));
+    }
+    private static (double Latitude, double Longitude) Geodetic((double X, double Y, double Z) p)
+    {
+        var horizontal = Math.Sqrt(p.X * p.X + p.Y * p.Y);
+        var latitude = Math.Atan2(p.Z, horizontal * (1 - EccentricitySquared));
+        for (var i = 0; i < 8; i++)
+        {
+            var n = SemiMajor / Math.Sqrt(1 - EccentricitySquared * Math.Sin(latitude) * Math.Sin(latitude));
+            var height = horizontal / Math.Cos(latitude) - n;
+            latitude = Math.Atan2(p.Z, horizontal * (1 - EccentricitySquared * n / (n + height)));
+        }
+        return (latitude, Math.Atan2(p.Y, p.X));
     }
 
     private static double Offset(LandingRecord record, double? expectedHeading = null)
