@@ -39,6 +39,8 @@ internal sealed class EpisodeRuntimeOwner
     private readonly HashSet<Guid> _presentedReport = new HashSet<Guid>();
     private readonly HashSet<Guid> _terminal = new HashSet<Guid>();
     private readonly HashSet<Guid> _suspended = new HashSet<Guid>();
+    private readonly Dictionary<Guid, int> _timeoutsBeforeSession = new Dictionary<Guid, int>();
+    internal const int SessionTimeoutBudget = 5;
     private readonly TimeSpan _attemptTimeout;
     private long _nextScan;
     private int _wakeRequested = 1;
@@ -77,6 +79,7 @@ internal sealed class EpisodeRuntimeOwner
                         var manifest = _store.ReadForRecovery(id, out _);
                         if (manifest == null) { _retry.Remove(id); Recovered?.Invoke(id); continue; }
                         metadataRead = true;
+                        if (!_timeoutsBeforeSession.ContainsKey(id)) _timeoutsBeforeSession[id] = manifest.KnownTimeouts;
                         if (manifest.IsFailed || _store.HasFailed(id)) { _terminal.Add(id); continue; }
                         if (manifest.Stage == EpisodeWorkStage.Completed) { _retry.Remove(id); _terminal.Add(id); Recovered?.Invoke(id); continue; }
                         if (manifest.Stage < EpisodeWorkStage.InputsCommitted) { _retry.Remove(id); Recovered?.Invoke(id); continue; }
@@ -116,7 +119,11 @@ internal sealed class EpisodeRuntimeOwner
                         // A deadline says nothing about input validity. Preserve the
                         // transaction for restart recovery, but stop spending this
                         // session's bounded retry budget on the same slow episode.
-                        var suspended = timeouts >= 5;
+                        // An episode that already exhausted a full budget in an
+                        // earlier session gets one attempt per start, not another
+                        // five deadlines of worker CPU.
+                        var budget = _timeoutsBeforeSession.TryGetValue(id, out var before) && before >= SessionTimeoutBudget ? 1 : SessionTimeoutBudget;
+                        var suspended = timeouts >= budget;
                         if (suspended) _suspended.Add(id);
                         Failed?.Invoke(id, suspended ? "Analysis retry budget exhausted after repeated timeouts; inputs retained for retry on the next application start. " + error : error.ToString());
                     }

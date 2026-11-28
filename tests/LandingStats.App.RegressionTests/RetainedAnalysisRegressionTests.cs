@@ -56,6 +56,24 @@ internal static class RetainedAnalysisRegressionTests
             await Task.Delay(TimeSpan.FromSeconds(17)); owner.Wake(); await Task.Delay(TimeSpan.FromSeconds(2));
             Check(failures == 5, "Exhausted analysis restarted after its ordinary backoff or an unrelated wake.");
             await generation.StopAsync(TimeSpan.FromSeconds(10));
+            Check(store.Read(initial.Id).TimeoutCount == 5, "Attempt deadlines were not retained for later application starts.");
+
+            // The next start still retries, but an episode that already spent a
+            // full budget is suspended after one more deadline.
+            var nextFailures = 0; var nextSuspended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var next = new EpisodeRuntimeOwner(store, new EpisodeWorkCoordinator(store, null, repository, gate,
+                new RetainedAnalysisExecutor(engines, scratch, store, Guid.NewGuid(), clock, _ => "hang")), archives, outbox, _ => { }, TimeSpan.FromSeconds(1));
+            next.Failed += (id, message) => { if (id == slow.PersistentId) { Interlocked.Increment(ref nextFailures); if (message.Contains("inputs retained")) nextSuspended.TrySetResult(true); } };
+            using (var nextGeneration = new ManagedComponentGeneration(1, next.RunAsync))
+            {
+                await nextGeneration.StartAsync(CancellationToken.None);
+                if (await Task.WhenAny(nextSuspended.Task, Task.Delay(TimeSpan.FromSeconds(30))) != nextSuspended.Task)
+                    throw new TimeoutException("A previously exhausted episode was not suspended on the next start.");
+                await Task.Delay(TimeSpan.FromSeconds(3)); next.Wake(); await Task.Delay(TimeSpan.FromSeconds(1));
+                await nextGeneration.StopAsync(TimeSpan.FromSeconds(10));
+            }
+            Check(nextFailures == 1 && store.Read(initial.Id).TimeoutCount == 6 && !store.Read(initial.Id).IsFailed && !store.HasFailed(initial.Id),
+                "A previously exhausted episode spent more than one deadline on the next start or became terminal.");
             var recovery = new RetainedAnalysisExecutor(engines, scratch, store, Guid.NewGuid(), clock);
             var restarted = new EpisodeRuntimeOwner(store, new EpisodeWorkCoordinator(store, null, repository, gate, recovery), archives, outbox, _ => { });
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -65,6 +83,71 @@ internal static class RetainedAnalysisRegressionTests
             completed = true;
         }
         finally { await generation.StopAsync(TimeSpan.FromSeconds(10)); if (completed) Directory.Delete(root, true); }
+    }).GetAwaiter().GetResult();
+
+    public static void ExhaustedRetainedReportUsesCurrentEngine() => Task.Run(async () =>
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ra-substitute-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        var engines = Path.Combine(root, "e"); var scratch = Path.Combine(root, "j"); var inputRoot = Path.Combine(root, "p");
+        Directory.CreateDirectory(root);
+        var completed = false;
+        try
+        {
+            var lease = ProcessingEngineLease.Capture(engines, AppDomain.CurrentDomain.BaseDirectory);
+            // The retained engine is no longer runnable at all: only a substitute
+            // report from the running engine can complete this episode.
+            var retained = new string('c', 64);
+            var original = new EpisodeTransactionStore(inputRoot, retained);
+            var id = Guid.NewGuid(); var episode = new LandingEpisodeEventArgs(1,
+                new[] { new TelemetrySample { Sequence = 1, SimulationTimeSeconds = 1, MotionSimulation = true } },
+                "fixture", "Retained aircraft", "T", "M", Array.Empty<AirportFacility>(), Array.Empty<string>(), isDiagnosticOnly: true, persistentId: id);
+            var manifest = original.CommitInputs(episode, DateTime.UtcNow, Array.Empty<AirportFacility>(), false, 0);
+            original.CommitAnalysis(manifest, ProcessedEpisode.Completed(Array.Empty<AirportFacility>(), Array.Empty<LandingRecord>(), new TelemetryDecisionJournal().Snapshot()));
+            var repository = new LandingRepository(Path.Combine(root, "h")); var gate = new object();
+            manifest = original.Read(id); original.SaveHistory(manifest, repository, gate);
+            original.CommitFacilities(new RuntimeFinalFacilities(id, episode.InitialFacilities, null));
+            var analysisHash = original.Read(id).AnalysisHash;
+
+            for (var i = 0; i < EpisodeRuntimeOwner.SessionTimeoutBudget - 1; i++) original.Fail(id, new OperationCanceledException(), false);
+            Check(!RetainedAnalysisExecutor.UsesCurrentEngineForReport(original.Read(id), lease.Identity),
+                "A retained engine lost its report before exhausting a full deadline budget.");
+            original.Fail(id, new OperationCanceledException(), false);
+            Check(original.Read(id).TimeoutCount == EpisodeRuntimeOwner.SessionTimeoutBudget &&
+                RetainedAnalysisExecutor.UsesCurrentEngineForReport(original.Read(id), lease.Identity) &&
+                !RetainedAnalysisExecutor.UsesCurrentEngineForReport(original.Read(id), retained),
+                "An exhausted retained report was not routed to the running engine, or the running engine substituted for itself.");
+
+            var parent = new EpisodeTransactionStore(inputRoot, lease.Identity);
+            var clock = new RuntimeClockEpoch(Guid.NewGuid(), Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+            var executor = new RetainedAnalysisExecutor(engines, scratch, parent, Guid.NewGuid(), clock);
+            ProcessedEpisode report;
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                report = await executor.FinalizeReportAsync(parent.Read(id), repository, gate, timeout.Token);
+            var finalized = parent.Read(id);
+            Check(finalized.Stage == EpisodeWorkStage.ReportReady && finalized.Engine == retained && finalized.ReportEngine == lease.Identity &&
+                finalized.AnalysisHash == analysisHash && report.Decisions!.Entries.Any(entry => entry.Code == "lookup_not_required"),
+                "The substitute report changed the retained analysis provenance or did not record the engine that built it.");
+
+            // An interrupted commit: another substitute engine had recorded itself
+            // and written report.json, but the manifest never reached ReportReady.
+            // The next attempt adopts those bytes and keeps their producer.
+            var earlier = new string('d', 64); var interrupted = parent.Read(id);
+            interrupted.Stage = EpisodeWorkStage.HistorySaved; interrupted.ReportHash = ""; interrupted.ReportEngine = earlier;
+            DurableFile.WriteJson(Path.Combine(inputRoot, id.ToString("N"), "manifest.json"), interrupted);
+            parent.CommitReport(parent.Read(id), report, repository, gate, lease.Identity);
+            Check(parent.Read(id).Stage == EpisodeWorkStage.ReportReady && parent.Read(id).ReportEngine == earlier,
+                "An adopted report was attributed to the attempt that found it rather than the engine that wrote it.");
+
+            // Pending manifests from before TimeoutCount keep their deadline history.
+            var legacy = new EpisodeWorkManifest { FailureCount = 8, LastFailure = "OperationCanceledException: The operation was canceled." };
+            Check(legacy.KnownTimeouts == 8 && new EpisodeWorkManifest { FailureCount = 8, LastFailure = "IOException: disk" }.KnownTimeouts == 0,
+                "Legacy deadline history was lost or other failures were counted as deadlines.");
+            completed = true;
+        }
+        finally
+        {
+            if (completed && Path.GetFullPath(root).StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)) Directory.Delete(root, true);
+        }
     }).GetAwaiter().GetResult();
 
     public static void RunAll() => Task.Run(Run).GetAwaiter().GetResult();

@@ -92,11 +92,12 @@ internal sealed partial class EpisodeTransactionStore
     {
         var value = DurableFile.ReadJson<EpisodeWorkManifest>(PathFor(id, "manifest.json"), MaximumManifestBytes);
         if (value.Version != 2 || value.Id != id || value.ArchiveId == Guid.Empty || !ValidHash(value.Engine) ||
-            !Enum.IsDefined(typeof(EpisodeWorkStage), value.Stage) || value.PolicyRevision < 0 || value.FailureCount < 0 ||
+            !Enum.IsDefined(typeof(EpisodeWorkStage), value.Stage) || value.PolicyRevision < 0 || value.FailureCount < 0 || value.TimeoutCount < 0 ||
             (value.Stage >= EpisodeWorkStage.InputsCommitted && !ValidHash(value.InputHash)) ||
             (value.Stage >= EpisodeWorkStage.Analysed && !ValidHash(value.AnalysisHash)) ||
             (!string.IsNullOrEmpty(value.FacilityHash) && !ValidHash(value.FacilityHash)) ||
             (!string.IsNullOrEmpty(value.GeometryHash) && !ValidHash(value.GeometryHash)) ||
+            (!string.IsNullOrEmpty(value.ReportEngine) && (!ValidHash(value.ReportEngine) || value.ReportEngine == value.Engine)) ||
             (value.Stage >= EpisodeWorkStage.ReportReady && (!ValidHash(value.FacilityHash) || !ValidHash(value.ReportHash))) ||
             (value.Stage >= EpisodeWorkStage.ArchivePublished &&
                 (string.IsNullOrEmpty(value.ArchiveSkipReason) ? !ValidHash(value.ArchiveHash) || string.IsNullOrEmpty(value.ArchivePath) :
@@ -291,9 +292,12 @@ internal sealed partial class EpisodeTransactionStore
     public void RecordFailure(EpisodeWorkManifest manifest, Exception error)
     {
         using var change = Acquire(manifest);
+        // Seed from pre-TimeoutCount history, read before this failure is recorded.
+        var knownTimeouts = manifest.KnownTimeouts;
         manifest.LastFailure = error.GetType().Name + ": " + error.Message;
         if (manifest.LastFailure.Length > 2048) manifest.LastFailure = manifest.LastFailure.Substring(0, 2048);
         if (manifest.FailureCount < int.MaxValue) manifest.FailureCount++;
+        manifest.TimeoutCount = error is OperationCanceledException && knownTimeouts < int.MaxValue ? knownTimeouts + 1 : knownTimeouts;
         Save(manifest);
     }
     public void Fail(Guid id, Exception error, bool terminal)

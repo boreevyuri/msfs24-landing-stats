@@ -17,6 +17,8 @@ internal sealed class ReplaySurfaceGeometry
 {
     internal const double MarkingLiftMeters = .035;
     private const double HeightCellMeters = 20;
+    internal const double MinimumTerrainStepMeters = .5;
+    private const int MaximumDirectionReach = 8;
     private readonly Dictionary<(int X, int Z), List<int>> _heightCells = new Dictionary<(int, int), List<int>>();
     private readonly List<HeightTriangle> _heightTriangles = new List<HeightTriangle>();
     private readonly List<HeightTriangle> _largeHeightTriangles = new List<HeightTriangle>();
@@ -32,28 +34,37 @@ internal sealed class ReplaySurfaceGeometry
             ? new RunwayProfile(track, runway, journal) : null;
         if (profile == null) journal?.Record(0, "replay.surface", "observed_ground_only", "No valid non-water runway geometry; render only the neutral observed-ground strip.");
         result._profile = profile;
-        var sides = new Vector3D[track.Frames.Count];
-        for (var i = 0; i < sides.Length; i++)
+        foreach (var anchors in TerrainAnchors(track))
         {
-            var frame = track.Frames[i];
-            var previous = i > 0 && frame.TimeSeconds - track.Frames[i - 1].TimeSeconds <= LandingReplayTrack.MaximumInterpolationGapSeconds ? track.Frames[i - 1] : frame;
-            var next = i + 1 < sides.Length && track.Frames[i + 1].TimeSeconds - frame.TimeSeconds <= LandingReplayTrack.MaximumInterpolationGapSeconds ? track.Frames[i + 1] : frame;
-            var side = Vector3D.CrossProduct(next.Ground - previous.Ground, new Vector3D(0, 1, 0));
-            if (side.LengthSquared < 1e-12)
+            var sides = new Vector3D[anchors.Count];
+            Vector3D Side(int from, int to) => Vector3D.CrossProduct(
+                track.Frames[anchors[Math.Min(sides.Length - 1, to)]].Ground - track.Frames[anchors[Math.Max(0, from)]].Ground, new Vector3D(0, 1, 0));
+            for (var i = 0; i < sides.Length; i++)
             {
-                var heading = frame.Sample.HeadingTrueDegrees!.Value * Math.PI / 180;
-                side = new Vector3D(Math.Cos(heading), 0, Math.Sin(heading));
+                var frame = track.Frames[anchors[i]];
+                // The strip runs along the recorded displacement. A reversal
+                // cancels the centred difference; consecutive anchors are spaced,
+                // so a one-sided step is a real direction there. Heading is only
+                // for coincident observations.
+                var side = Side(i - 1, i + 1);
+                if (side.LengthSquared < 1e-12 && i > 0) side = Side(i - 1, i);
+                if (side.LengthSquared < 1e-12 && i + 1 < sides.Length) side = Side(i, i + 1);
+                for (var reach = 2; side.LengthSquared < 1e-12 && reach <= MaximumDirectionReach; reach++) side = Side(i - reach, i + reach);
+                if (side.LengthSquared < 1e-12)
+                {
+                    var heading = frame.Sample.HeadingTrueDegrees!.Value * Math.PI / 180;
+                    side = new Vector3D(Math.Cos(heading), 0, Math.Sin(heading));
+                }
+                side.Normalize(); sides[i] = side * 100;
             }
-            side.Normalize(); sides[i] = side * 100;
-        }
-        for (var i = 1; i < sides.Length; i++)
-        {
-            var a = track.Frames[i - 1]; var b = track.Frames[i];
-            if (b.TimeSeconds - a.TimeSeconds > LandingReplayTrack.MaximumInterpolationGapSeconds) continue;
-            var leftA = a.Ground - sides[i - 1]; var rightA = a.Ground + sides[i - 1];
-            var leftB = b.Ground - sides[i]; var rightB = b.Ground + sides[i];
-            AddTerrain(result.Terrain, new[] { leftA, rightA, rightB }, profile);
-            AddTerrain(result.Terrain, new[] { leftA, rightB, leftB }, profile);
+            for (var i = 1; i < sides.Length; i++)
+            {
+                var a = track.Frames[anchors[i - 1]]; var b = track.Frames[anchors[i]];
+                var leftA = a.Ground - sides[i - 1]; var rightA = a.Ground + sides[i - 1];
+                var leftB = b.Ground - sides[i]; var rightB = b.Ground + sides[i];
+                AddTerrain(result.Terrain, new[] { leftA, rightA, rightB }, profile);
+                AddTerrain(result.Terrain, new[] { leftA, rightB, leftB }, profile);
+            }
         }
         if (profile != null)
         {
@@ -111,6 +122,33 @@ internal sealed class ReplaySurfaceGeometry
             foreach (var point in polygon) maximum = Higher(maximum, point.Y);
         }
         return maximum;
+    }
+
+    /// <summary>
+    /// Frame indices that define the ground strip, one list per continuous run.
+    /// A frame becomes an anchor only after the ground point has moved at least
+    /// <see cref="MinimumTerrainStepMeters"/> from the previous anchor; each run
+    /// keeps its first and last frame. A hovering helicopter or a parked aircraft
+    /// would otherwise stack one 200 m strip per frame with directions set by
+    /// position noise, so every height query would scan all of them.
+    /// </summary>
+    private static IEnumerable<List<int>> TerrainAnchors(LandingReplayTrack track)
+    {
+        var frames = track.Frames; var start = 0;
+        while (start < frames.Count)
+        {
+            var end = start;
+            while (end + 1 < frames.Count && frames[end + 1].TimeSeconds - frames[end].TimeSeconds <= LandingReplayTrack.MaximumInterpolationGapSeconds) end++;
+            var anchors = new List<int> { start };
+            for (var i = start + 1; i < end; i++)
+            {
+                var step = frames[i].Ground - frames[anchors[anchors.Count - 1]].Ground;
+                if (step.X * step.X + step.Z * step.Z >= MinimumTerrainStepMeters * MinimumTerrainStepMeters) anchors.Add(i);
+            }
+            if (end > start) anchors.Add(end);
+            yield return anchors;
+            start = end + 1;
+        }
     }
 
     private static double? Higher(double? a, double? b) => !a.HasValue ? b : !b.HasValue ? a : Math.Max(a.Value, b.Value);
