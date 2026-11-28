@@ -70,7 +70,12 @@ internal sealed class AnalysisWorkerRole : IWorkerRole
                 return new AnalysisResultMessage(request.Job, EpisodeTransactionStore.Hash(recovered), new FileInfo(recovered).Length);
             }
             var store = new EpisodeTransactionStore(request.InputRoot, request.Engine); var manifest = store.Read(request.Episode);
-            store.RequireEngine(manifest); var input = store.ReadInputs(manifest);
+            // A substitute report reads the episode's committed inputs, analysis and
+            // facilities as data; every other operation runs in its retained engine.
+            if (request.Operation == AnalysisOperation.FinalizeReportWithCurrentEngine)
+            { if (manifest.Engine == request.Engine) throw new InvalidDataException("A substitute report requires a different retained engine."); }
+            else store.RequireEngine(manifest);
+            var input = store.ReadInputs(manifest);
             if (request.Operation == AnalysisOperation.ResolveGeometry || request.Operation == AnalysisOperation.ResolvePreparedGeometry)
             {
                 var geometryResolver = input.Episode.IsDiagnosticOnly ? new FlightModelGeometryResolver(Array.Empty<string>(), false) :

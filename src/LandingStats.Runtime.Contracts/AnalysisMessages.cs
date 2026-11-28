@@ -4,7 +4,10 @@ using System.Linq;
 
 namespace LandingStats.Runtime.Contracts;
 
-public enum AnalysisOperation : byte { Analyze = 1, FinalizeReport = 2, RecoverRecording = 3, ResolveGeometry = 4, RefreshGeometryCatalog = 5, ResolvePreparedGeometry = 6 }
+/// <summary><see cref="FinalizeReportWithCurrentEngine"/> is sent only to the running deployment's
+/// engine: it builds the report of an episode retained by another engine from that episode's
+/// committed analysis, after the retained engine repeatedly exceeded its deadline.</summary>
+public enum AnalysisOperation : byte { Analyze = 1, FinalizeReport = 2, RecoverRecording = 3, ResolveGeometry = 4, RefreshGeometryCatalog = 5, ResolvePreparedGeometry = 6, FinalizeReportWithCurrentEngine = 7 }
 
 public sealed class AnalysisJobMessage : RuntimeCommand
 {
@@ -26,7 +29,7 @@ public sealed class AnalysisJobMessage : RuntimeCommand
     public string OutputDirectory { get; }
     public AnalysisOperation Operation { get; }
     public string Simulator { get; }
-    public bool FinalizeReport => Operation == AnalysisOperation.FinalizeReport;
+    public bool FinalizeReport => Operation == AnalysisOperation.FinalizeReport || Operation == AnalysisOperation.FinalizeReportWithCurrentEngine;
     public override RuntimeMessageKind Kind => RuntimeMessageKind.AnalysisJob;
     internal static bool ValidHash(string hash) => hash != null && hash.Length == 64 && hash.All(c => c >= 'a' && c <= 'f' || c >= '0' && c <= '9');
     internal override void Write(BinaryWriter writer)

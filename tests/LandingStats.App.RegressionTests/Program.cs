@@ -125,6 +125,7 @@ internal static class Program
         Run("round2 graceful source stop drains final frames and acknowledges exit", RuntimeSourceDispatchRegressionTests.GracefulStopDrainsFinalSourceBurst);
         Run("round2 reconstruction uses independent instants through refits and kinematic checks", ContactPointGeometryRegressionTests.IndependentInstantsAcrossReconstructionPaths);
         Run("followup repeated analysis timeouts suspend recoverable work", RetainedAnalysisRegressionTests.RepeatedTimeoutsSuspendRecoverableEpisode);
+        Run("followup exhausted retained report is built by the running engine", RetainedAnalysisRegressionTests.ExhaustedRetainedReportUsesCurrentEngine);
         Run("followup simultaneous contact preserves reconstructed closure", ContactPointGeometryRegressionTests.SimultaneousContactAndNumericRevisions);
         Run("followup nonfinite source clocks preserve live episode", CoordinatorOwnershipRegressionTests.NonfiniteClockCannotRetireLiveEpisode);
         Run("external applications survive retirement while worker descendants remain owned", ExternalApplicationRegressionTests.RunAll);
