@@ -30,8 +30,24 @@ internal static class PauseRepositionRegressionTests
         harness.Coordinator.Stop();
     }
 
+    internal static byte[] RemoveChatterTail(byte[] checkpoint)
+    {
+        var expected = GroundRepositionRegressionTests.RestoreContactCheckpoint(checkpoint);
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) expected.WriteChatterCheckpoint(writer);
+        var length = checked((int)stream.Length);
+        Check(BitConverter.ToInt32(checkpoint, 0) == 0x4143454c && checkpoint.Length > length + sizeof(int),
+            "Legacy fixture is not a complete version-10 coordinator checkpoint.");
+        Check(checkpoint.Skip(checkpoint.Length - length).SequenceEqual(stream.ToArray()),
+            "The serialized recorder ground-chatter state does not match the checkpoint tail.");
+        var legacy = checkpoint.Take(checkpoint.Length - length).ToArray();
+        Array.Copy(BitConverter.GetBytes(0x3943454c), legacy, sizeof(int));
+        return legacy;
+    }
+
     internal static byte[] RemovePauseTail(byte[] checkpoint)
     {
+        checkpoint = RemoveChatterTail(checkpoint);
         var expected = GroundRepositionRegressionTests.RestoreContactCheckpoint(checkpoint);
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) expected.WritePauseCheckpoint(writer);

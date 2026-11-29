@@ -9,6 +9,7 @@ All notable changes to MSFS Landing Stats are documented in this file.
 - Dashboard reindexing repeatedly read large cached reports and paused while work remained queued. Valid summaries and flight analytics are now reused independently when only one component needs updating.
 - Background archive indexing left spare CPU capacity unused during rebuilds. It now uses idle CPU with lower scheduling priority than telemetry ingestion.
 - Dashboard indexing could restart repeatedly after exhausting its memory allocation. Intermediate archive data is released earlier, and the dashboard has more memory available for active calculations.
+- A helicopter or aircraft standing still could record dozens of soft "landings" per minute when its ground flag dropped for a few frames without any rise. After a few seconds at rest, such ground-flag chatter is no longer a contact, does not create diagnostic captures and does not extend the rollout capture; bounces, settling right after a touchdown and rollout transitions are unchanged.
 
 ## [1.0.1] - 2026-11-15
 

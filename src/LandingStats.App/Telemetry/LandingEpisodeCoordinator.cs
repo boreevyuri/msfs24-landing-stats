@@ -308,7 +308,9 @@ internal sealed partial class LandingEpisodeCoordinator
         // A rejected flag transition is relevant only if recent active flight
         // could have ended here. Loading/ground chatter alone must not create
         // an automatic capture, even when SDK lifecycle state says Running.
-        var diagnosticContact = rejectedContact && HasActiveAirbornePreRoll(sample);
+        // Stationary ground-flag chatter is not a flight and is not retained.
+        var stationaryChatter = rejectedContact && _contactContinuity.RejectedStationaryChatter;
+        var diagnosticContact = rejectedContact && !stationaryChatter && HasActiveAirbornePreRoll(sample);
         var wasRecording = _episodeSamples != null;
         var startedNow = false;
         var resumedBelowGate = _resumeCaptureBelowGate && sample.MotionSimulation && !sample.OnGround &&
@@ -362,6 +364,15 @@ internal sealed partial class LandingEpisodeCoordinator
         {
             _episodeDecisionJournal?.Record(sampleTime, "recorder", _contactContinuity.RejectionCode,
                 _contactContinuity.RejectionReason);
+            if (!_lastContactTime.HasValue && stationaryChatter)
+            {
+                // The capture started on a chatter flag while standing still;
+                // nothing in it belongs to a flight.
+                DiscardEpisode();
+                _armed = true;
+                SetStatus(RecorderState.Connected, "Recorder.ConnectedGate");
+                return;
+            }
             if (!_lastContactTime.HasValue)
             {
                 CompleteEpisodeWithReason("rejected_contact_diagnostics", false);

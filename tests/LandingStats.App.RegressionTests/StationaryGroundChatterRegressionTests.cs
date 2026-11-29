@@ -1,0 +1,296 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using LandingStats.Core;
+
+namespace LandingStats.App.RegressionTests;
+
+/// <summary>
+/// A parked helicopter's skid flag can drop for one to three frames without
+/// any rise (recorded Cabri G2: up to 56 "contacts" per minute at 0.1-0.5 kt,
+/// at most 0.06 ft above the grounded height, G = 1.00). Such chatter is not a
+/// landing, while physical bounces and rollout transitions remain contacts.
+/// </summary>
+internal static class StationaryGroundChatterRegressionTests
+{
+    private const double GroundHeight = 4.1;
+
+    public static void RunAll()
+    {
+        RecordedSkidChatterIsNotAContact();
+        ThresholdsAreInclusiveAndNarrow();
+        RolloutTransitionsAndPhysicalBouncesRemainContacts();
+        SettlingRightAfterTouchdownKeepsTheOrdinaryRule();
+        MissingChannelsKeepTheOrdinaryRule();
+        VerticalLandingIsKeptAndItsChatterIsNot();
+        LiveRecorderNeitherCapturesNorExtendsForChatter();
+        CheckpointsPreserveAPendingChatterRun();
+        RestSurvivesPreRollRestriction();
+        MotionOnTheGroundRestartsTheRest();
+    }
+
+    private static void RecordedSkidChatterIsNotAContact()
+    {
+        var samples = Parked(0, 4).Concat(Chatter(4, airborneFrames: 1, rise: .001))
+            .Concat(Parked(4.1, 4.3)).Concat(Chatter(4.3, airborneFrames: 3, rise: .06, groundSpeed: .5)).Concat(Parked(4.4, 5)).ToArray();
+        var before = samples.Select(TelemetryCsv.Format).ToArray();
+        Check(Count(samples) == 0, "Stationary skid chatter became a landing contact.");
+        var journal = new TelemetryDecisionJournal();
+        Check(TouchdownAnalysis.Analyze(samples, new TouchdownAnalysisOptions { DecisionJournal = journal }).Count == 0,
+            "Stored analysis accepted stationary chatter.");
+        Check(journal.Snapshot().Entries.Count(entry => entry.Code == "stationary_ground_chatter_rejected") == 2,
+            "Each rejected chatter return lacks its diagnostic reason.");
+        Check(before.SequenceEqual(samples.Select(TelemetryCsv.Format)), "Chatter rejection mutated raw telemetry.");
+    }
+
+    private static void ThresholdsAreInclusiveAndNarrow()
+    {
+        Check(Count(Parked(0, 4).Concat(Chatter(4, 2, TelemetryStationaryGroundChatter.MaximumRiseFeet - .001))) == 0,
+            "A rise just below the chatter limit became a contact.");
+        Check(Count(Parked(0, 4).Concat(Chatter(4, 2, TelemetryStationaryGroundChatter.MaximumRiseFeet + .01))) == 1,
+            "A measurable rise was treated as chatter.");
+        var limit = TelemetryStationaryGroundChatter.MaximumGroundSpeedKnots;
+        Check(Count(Parked(0, 4, limit).Concat(Chatter(4, 2, .01, limit))) == 0, "Ground speed at the limit was not stationary.");
+        for (var moving = 0; moving < 3; moving++)
+        {
+            var samples = Parked(0, 4).Concat(Chatter(4, 2, .01)).ToArray();
+            // Grounded reference, airborne run or touchdown above the limit.
+            var index = moving == 0 ? Array.FindLastIndex(samples, s => s.OnGround && s.SimulationTimeSeconds < 4.01) :
+                moving == 1 ? Array.FindIndex(samples, s => !s.OnGround) : samples.Length - 1;
+            samples[index].GroundSpeedKnots = limit + .1;
+            Check(Count(samples) == 1, $"Movement in part {moving} of the run did not keep the ordinary contact rule.");
+        }
+    }
+
+    private static void RolloutTransitionsAndPhysicalBouncesRemainContacts()
+    {
+        // Recorded Citation rollout: 0.01 ft for 50 ms at 132 kt stays a contact.
+        Check(Count(Parked(0, 4, 132).Concat(Chatter(4, 2, .011, 132))) == 1, "A rollout transition was suppressed.");
+        // Recorded Cabri bounce after a 2.97 G landing rose 0.22 ft at 2 kt.
+        Check(Count(Parked(0, 4, 2).Concat(Chatter(4, 7, .22, 2))) == 1, "A small physical bounce was suppressed.");
+    }
+
+    private static void MissingChannelsKeepTheOrdinaryRule()
+    {
+        foreach (var channel in new[] { "speed", "altitude", "ground" })
+        foreach (var where in new[] { "reference", "airborne" })
+        {
+            var samples = Parked(0, 4).Concat(Chatter(4, 2, .01)).ToArray();
+            var sample = where == "reference" ? samples.Last(s => s.OnGround && s.SimulationTimeSeconds < 4.01) : samples.First(s => !s.OnGround);
+            if (channel == "speed") sample.GroundSpeedKnots = double.NaN;
+            else if (channel == "altitude") sample.PlaneAltitudeFeet = double.NaN;
+            else sample.GroundAltitudeFeet = double.PositiveInfinity;
+            Check(Count(samples) == 1, $"Missing {channel} at the {where} sample invented chatter evidence.");
+        }
+        // An unknown AGL is missing evidence as well.
+        var agl = Parked(0, 4).Concat(Chatter(4, 2, .01)).ToArray();
+        agl.First(s => !s.OnGround).AboveGroundLevelFeet = double.NaN;
+        Check(Count(agl) == 1, "Missing AGL invented chatter evidence.");
+        // Either height channel can show a departure.
+        var lifted = Parked(0, 4).Concat(Chatter(4, 2, .01)).ToArray();
+        lifted.First(s => !s.OnGround).AboveGroundLevelFeet += 5;
+        Check(Count(lifted) == 1, "A rise in AGL alone was treated as chatter.");
+        // A rise above the chatter limit but inside the rest band, in either channel.
+        foreach (var channel in new[] { "altitude", "agl" })
+        {
+            var small = Parked(0, 4).Concat(Chatter(4, 2, .01)).ToArray();
+            var airborne = small.First(s => !s.OnGround);
+            if (channel == "agl") airborne.AboveGroundLevelFeet += .15; else airborne.PlaneAltitudeFeet += .15;
+            Check(ChatterReturns(small) == 0, $"A {channel} rise beyond the chatter limit was treated as chatter.");
+        }
+        // A capture that starts airborne has no grounded reference.
+        Check(Count(Chatter(0, 3, 0)) == 1, "An airborne capture start was treated as chatter.");
+    }
+
+    private static void SettlingRightAfterTouchdownKeepsTheOrdinaryRule()
+    {
+        // Within the minimum rest a transition remains a bounce, as before.
+        var settling = Descent(0, 3).Concat(Parked(3, 3.5)).Concat(Chatter(3.5, 2, .02)).Concat(Parked(3.6, 4)).ToArray();
+        Check(Count(settling) == 2, "Settling right after touchdown lost its ordinary bounce contact.");
+        // Chatter does not restart the rest, so later chatter is still recognised.
+        var later = settling.Concat(Parked(4, 6.2)).Concat(Chatter(6.2, 1, .01)).Concat(Parked(6.3, 7)).ToArray();
+        Check(Count(later) == 2, "Chatter after the minimum rest became a contact.");
+        // A real hop ends the rest; its own return is a contact, and chatter right after it is a bounce.
+        var hop = Parked(0, 4).Concat(Chatter(4, 6, 1.5)).Concat(Parked(4.2, 4.5)).Concat(Chatter(4.5, 1, .01)).ToArray();
+        Check(Count(hop) == 2, "A hop did not end the rest.");
+    }
+
+    private static void VerticalLandingIsKeptAndItsChatterIsNot()
+    {
+        var samples = Descent(0, 3).Concat(Parked(3, 7)).Concat(Chatter(7, 2, .02)).Concat(Parked(7.1, 8))
+            .Concat(Chatter(8, 1, .003)).Concat(Parked(8.1, 10)).ToArray();
+        var results = TouchdownAnalysis.Analyze(samples);
+        Check(Count(samples) == 1 && results.Count == 1 && results[0].ContactNumber == 1,
+            "A stationary vertical landing lost its contact or kept its chatter.");
+    }
+
+    private static void LiveRecorderNeitherCapturesNorExtendsForChatter()
+    {
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        foreach (var sample in Descent(0, 3)) harness.Feed(sample);
+        Check(harness.Coordinator.IsRecording, "The approach was not captured.");
+        foreach (var sample in Parked(3, 6.5)) harness.Feed(sample);
+        Check(harness.Coordinator.HasContact, "The vertical landing was not detected live.");
+        // Chatter every second must not restart the 15 s rollout window.
+        for (var second = 7; second < 30; second++)
+        {
+            foreach (var sample in Chatter(second, 2, .02, descending: true)) harness.Feed(sample);
+            foreach (var sample in Parked(second + .1, second + 1)) harness.Feed(sample);
+        }
+        Check(harness.Captures.Count == 1 && !harness.Captures[0].IsDiagnosticOnly,
+            "Chatter added captures or the landing capture was not completed.");
+        var capture = harness.Captures[0].Samples;
+        Check(capture[capture.Count - 1].SimulationTimeSeconds < 3 + 15 + .5, "Chatter extended the post-contact capture.");
+        Check(TouchdownAnalysis.Analyze(capture).Count == 1, "Stored analysis disagrees with the live contact decision.");
+        Check(!harness.Coordinator.IsRecording, "A descending chatter frame left an approach capture open.");
+        harness.Coordinator.Stop();
+    }
+
+    private static void CheckpointsPreserveAPendingChatterRun()
+    {
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        foreach (var sample in Parked(0, 4)) harness.Feed(sample);
+        var run = Chatter(4, 2, .02).ToArray();
+        harness.Feed(run[0]);
+        var checkpoint = harness.Coordinator.CaptureCheckpoint();
+        Check(BitConverter.ToInt32(checkpoint, 0) == 0x4143454c, "The recorder checkpoint version was not advanced.");
+        harness.Restore(checkpoint);
+        Check(harness.Coordinator.CaptureCheckpoint().SequenceEqual(checkpoint), "Chatter state changed on a checkpoint round trip.");
+        foreach (var sample in run.Skip(1)) harness.Feed(sample);
+        Check(!harness.Coordinator.HasContact && harness.Captures.Count == 0, "Recovery turned pending chatter into a contact.");
+        harness.Coordinator.Stop();
+
+        // A previous-version checkpoint has no chatter evidence: the ordinary rule applies.
+        var legacy = new ReplayRecordingRegressionTests.Harness();
+        foreach (var sample in Descent(0, 3)) legacy.Feed(sample);
+        legacy.Restore(PauseRepositionRegressionTests.RemoveChatterTail(legacy.Coordinator.CaptureCheckpoint()));
+        foreach (var sample in Parked(3, 3.5)) legacy.Feed(sample);
+        Check(legacy.Coordinator.HasContact, "A version-9 checkpoint did not recover its airborne contact witness.");
+        legacy.Coordinator.Stop();
+
+        var continuity = new TelemetryContactContinuity();
+        foreach (var sample in Parked(0, 4).Concat(run.Take(1))) continuity.Observe(sample);
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) continuity.WriteChatterCheckpoint(writer);
+        var bytes = stream.ToArray();
+        bytes[106] = 0; // stationary run without an airborne run
+        Check(Throws(() => new TelemetryContactContinuity().RestoreChatterCheckpoint(new BinaryReader(new MemoryStream(bytes)))),
+            "An inconsistent chatter checkpoint was accepted.");
+    }
+
+    private static void RestSurvivesPreRollRestriction()
+    {
+        // A capture can start at rest only on a chatter frame, which is then
+        // discarded, so the rest is kept across pre-roll trimming and capture
+        // boundaries instead of restarting after every completed capture.
+        var samples = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
+        var continuity = new TelemetryContactContinuity();
+        var contacts = 0;
+        foreach (var sample in samples)
+        {
+            continuity.RestrictCumulativeGroundHistory(sample.SimulationTimeSeconds);
+            if (continuity.Observe(sample)) contacts++;
+        }
+        Check(contacts == 0, "Pre-roll trimming restarted the rest.");
+    }
+
+    private static void MotionOnTheGroundRestartsTheRest()
+    {
+        // Exercised on the rule alone: abrupt synthetic pose steps would also
+        // trip the unrelated ground-reposition guard.
+        foreach (var motion in new[] { "height", "agl", "pitch", "bank", "heading" })
+        {
+            var samples = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
+            foreach (var sample in samples.Where(s => s.SimulationTimeSeconds >= 1.5))
+            {
+                if (motion == "height") sample.PlaneAltitudeFeet += .3;
+                else if (motion == "agl") sample.AboveGroundLevelFeet += .3;
+                else if (motion == "pitch") sample.PitchDegrees += 4.5;
+                else if (motion == "bank") sample.BankDegrees -= 4.5;
+                else sample.HeadingTrueDegrees = 358;
+            }
+            if (motion == "heading") foreach (var sample in samples.Where(s => s.SimulationTimeSeconds < 1.5)) sample.HeadingTrueDegrees = 2.5;
+            Check(ChatterReturns(samples) == 0, $"Grounded {motion} motion did not restart the rest.");
+            Check(ChatterReturns(Parked(0, 4).Concat(Chatter(4, 2, .02))) == 1, "The unmoved control lost its chatter.");
+        }
+        // Slow drift inside the band does not restart it.
+        var drift = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
+        for (var i = 0; i < drift.Length; i++)
+        {
+            drift[i].BankDegrees = i * 3.0 / drift.Length;
+            drift[i].HeadingTrueDegrees = (359 + i * 3.0 / drift.Length) % 360;
+            drift[i].PlaneAltitudeFeet += i * .2 / drift.Length;
+        }
+        Check(ChatterReturns(drift) == 1 && Count(drift) == 0, "Slow drift inside the rest band restarted the rest.");
+        // Idling creep (recorded: 4 degrees in 15 s; here 1.6 degrees/s) turns beyond
+        // the band faster than a rest completes, but stays inside it per window.
+        var creep = Parked(0, 10).Concat(Chatter(10, 2, .02)).ToArray();
+        for (var i = 0; i < creep.Length; i++) creep[i].HeadingTrueDegrees = i * 16.0 / creep.Length;
+        Check(ChatterReturns(creep) == 1, "Slow creep beyond the band ended the rest.");
+        // The same turn within one window is motion.
+        var turn = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
+        for (var i = 0; i < turn.Length; i++) turn[i].HeadingTrueDegrees = Math.Max(0, Math.Min(8, (turn[i].SimulationTimeSeconds - 2) * 16));
+        Check(ChatterReturns(turn) == 0, "A fast turn on the ground kept the rest.");
+        // Missing attitude is missing evidence.
+        var unknown = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
+        unknown.First(s => !s.OnGround).HeadingTrueDegrees = double.NaN;
+        Check(ChatterReturns(unknown) == 0, "A missing heading invented chatter evidence.");
+    }
+
+    private static int ChatterReturns(IEnumerable<TelemetrySample> samples)
+    { var rule = new TelemetryStationaryGroundChatter(); return samples.Count(sample => rule.Observe(sample)); }
+
+    private static IEnumerable<TelemetrySample> Parked(double start, double end, double groundSpeed = .3)
+    {
+        for (var time = start; time < end - 1e-9; time += .02)
+            yield return Frame(time, true, 0, groundSpeed);
+    }
+
+    private static IEnumerable<TelemetrySample> Chatter(double start, int airborneFrames, double rise,
+        double groundSpeed = .3, bool descending = false)
+    {
+        var peak = (airborneFrames + 1) / 2;
+        for (var i = 1; i <= airborneFrames; i++)
+        {
+            var sample = Frame(start + i * .017, false, i == peak ? rise : rise / 2, groundSpeed);
+            // Observed vertical motion supports the small pose change.
+            sample.VelocityWorldYFps = descending ? -1 : (i <= peak ? 3 : -3) * rise / .017;
+            yield return sample;
+        }
+        yield return Frame(start + (airborneFrames + 1) * .017, true, 0, groundSpeed);
+    }
+
+    private static IEnumerable<TelemetrySample> Descent(double start, double end)
+    {
+        for (var time = start; time < end - 1e-9; time += .02)
+        {
+            var sample = Frame(time, false, (end - time) * 30, 0);
+            sample.VelocityWorldYFps = -8;
+            sample.VerticalSpeedFps = -8;
+            yield return sample;
+        }
+    }
+
+    private static TelemetrySample Frame(double time, bool ground, double rise, double groundSpeed) => new TelemetrySample
+    {
+        Sequence = (long)Math.Round(time * 10000), SimulationTimeSeconds = time, HostElapsedSeconds = time,
+        SimulationDeltaSeconds = .017, MotionSimulation = true, OnGround = ground,
+        LatitudeDegrees = 42, LongitudeDegrees = 23,
+        PlaneAltitudeFeet = 600 + GroundHeight + rise, GroundAltitudeFeet = 600, AboveGroundLevelFeet = GroundHeight + rise,
+        GroundSpeedKnots = groundSpeed, IndicatedAirspeedKnots = groundSpeed, GForce = 1,
+        TouchdownNormalVelocityFps = ground ? .05 : 0,
+    };
+
+    private static int Count(IEnumerable<TelemetrySample> samples)
+    { var continuity = new TelemetryContactContinuity(); return samples.Count(sample => continuity.Observe(sample)); }
+
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (InvalidDataException) { return true; }
+    }
+
+    private static void Check(bool condition, string message)
+    { if (!condition) throw new InvalidOperationException(message); }
+}
