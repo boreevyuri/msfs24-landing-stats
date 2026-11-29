@@ -9,6 +9,7 @@ public sealed class TelemetryContactContinuity
     private bool _airborne;
     private readonly TelemetryGroundDeparture _groundDeparture = new TelemetryGroundDeparture();
     private readonly TelemetryPauseContinuity _pauseContinuity = new TelemetryPauseContinuity();
+    private readonly TelemetryStationaryGroundChatter _groundChatter = new TelemetryStationaryGroundChatter();
     private bool _requiresReleasedInterval;
     private ReplaySourceEvidence? _blockedSource;
     private ReplaySourceEvidence? _releasedAirSource;
@@ -18,10 +19,13 @@ public sealed class TelemetryContactContinuity
     public string RejectionCode { get; private set; } = "physics_discontinuity_rejected";
     public string RejectionReason { get; private set; } = "Ground transition has no airborne evidence in the current active-physics segment.";
     internal bool GroundMeasurementBlocked { get; private set; }
+    /// <summary>The last observed sample ended stationary ground-flag chatter rather than a flight.</summary>
+    public bool RejectedStationaryChatter { get; private set; }
 
     public bool Observe(TelemetrySample sample)
     {
         GroundMeasurementBlocked = false;
+        RejectedStationaryChatter = false;
         RejectionCode = "physics_discontinuity_rejected";
         RejectionReason = "Ground transition has no airborne evidence in the current active-physics segment.";
         _pauseContinuity.Observe(sample);
@@ -94,11 +98,20 @@ public sealed class TelemetryContactContinuity
         if (groundDepartureRejected)
         {
             _airborne = false;
+            _groundChatter.Reset();
             RejectionCode = "ground_reposition_contact_rejected";
             RejectionReason = "Ground-origin motion exceeded the displacement or rotation supported by observed velocities and local channel mismatch; settling cannot establish a landing.";
             return false;
         }
+        var chatter = _groundChatter.Observe(sample);
         var contact = _airborne && sample.MotionSimulation && sample.OnGround;
+        if (contact && chatter)
+        {
+            contact = false;
+            RejectedStationaryChatter = true;
+            RejectionCode = "stationary_ground_chatter_rejected";
+            RejectionReason = "The ground flag dropped while the aircraft stood still and never rose measurably above its grounded height; this is not a departure, so its return is not a landing contact.";
+        }
         _airborne = sample.MotionSimulation && !sample.OnGround;
         return contact;
     }
@@ -113,6 +126,7 @@ public sealed class TelemetryContactContinuity
     private void ResetAirborneWitness()
     {
         _airborne = false;
+        _groundChatter.Reset();
         _releasedAirSource = null;
         _releasedAirTime = double.NaN;
         _releasedAirSegment = 0;
@@ -125,6 +139,8 @@ public sealed class TelemetryContactContinuity
         _groundDeparture.RestrictCumulativeHistory(firstRetainedAnalysisTime);
 
     public void WriteGroundCheckpoint(BinaryWriter writer) => _groundDeparture.WriteCheckpoint(writer);
+    public void WriteChatterCheckpoint(BinaryWriter writer) => _groundChatter.WriteCheckpoint(writer);
+    public void RestoreChatterCheckpoint(BinaryReader reader) => _groundChatter.RestoreCheckpoint(reader);
     public void WritePauseCheckpoint(BinaryWriter writer) => _pauseContinuity.WriteCheckpoint(writer);
     public void RestorePauseCheckpoint(BinaryReader reader) => _pauseContinuity.RestoreCheckpoint(reader);
     public void WriteGroundRevisionCheckpoint(BinaryWriter writer) => _groundDeparture.WriteRevisionCheckpoint(writer);

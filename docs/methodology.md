@@ -83,6 +83,32 @@ A contact candidate is an air-to-ground transition of `SIM ON GROUND` after at
 least one airborne sample. Contacts separated by no more than ten seconds belong
 to the same landing episode and are numbered independently.
 
+Stationary ground-flag chatter is the one exception. Skids or gear at rest can
+lose their surface contact for a few frames; a recorded idling helicopter produced
+56 such transitions in one minute, each airborne for 17-100 ms, at 0.1-0.5 kt,
+never more than 0.06 ft above its grounded height and at 1.00 G. Such a transition
+is not a contact when all of the following hold:
+
+- The aircraft has rested for at least 3 seconds before the run. Rest means a
+  ground speed of at most 3 kt, and both height channels (`PLANE ALTITUDE` minus
+  `GROUND ALTITUDE`, and `PLANE ALT ABOVE GROUND`) within 0.25 ft and pitch, bank
+  and heading within 4 degrees of a reference taken at most one second earlier.
+  Slow creep therefore continues a rest (the recorded helicopter turned 4 degrees
+  in 15 s), while faster motion, or any run that moved or rose, starts a new rest.
+  Chatter runs do not interrupt it.
+- Every airborne sample and the returning ground sample stay at rest, and neither
+  height channel rises more than 0.1 ft (about 3 cm) above the last grounded sample.
+
+Each rejection is journalled as `stationary_ground_chatter_rejected`; it creates
+no diagnostic capture and does not restart the post-contact window. A capture
+that starts airborne, missing speed, height or attitude channels, and transitions
+within the first 3 seconds after a touchdown keep the ordinary rule, so a bounce
+or settling right after a landing is still a contact. A rollout transition (tens
+of knots) and a physical bounce (the smallest recorded helicopter bounce rose
+0.22 ft) remain contacts. The rest is part of the recorder checkpoint and is
+not trimmed with the pre-roll: a capture can begin at rest only on a chatter
+frame, and that capture is discarded when the chatter returns to the ground.
+
 Fresh source observations of any freeze axis, slew or active SDK replay interrupt
 contact eligibility. After that interruption, two distinct airborne observations
 must establish an interval entirely in freshly released physics before a ground
