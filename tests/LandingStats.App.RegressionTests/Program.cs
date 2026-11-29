@@ -179,6 +179,7 @@ internal static class Program
         Run("physics continuity rejects paused contacts and preserves real landings and bounces", PhysicsContinuityRegressionTests.RunAll);
         Run("source contact continuity requires a released airborne interval and survives recovery", ContactSourceContinuityRegressionTests.RunAll);
         Run("ground repositioning rejects unsupported departures and preserves physical landings", GroundRepositionRegressionTests.RunAll);
+        Run("stationary ground-flag chatter is not a landing contact", StationaryGroundChatterRegressionTests.RunAll);
         Run("cumulative ground motion preserves physical departures and recorder recovery", CumulativeGroundDepartureRegressionTests.RunAll);
         Run("recorded ground noise preserves coherent vertical contacts and checkpoint parity", GroundNoiseRegressionTests.RunAll);
         Run("recorded ground noise preserves live recording and recovery", GroundNoiseRecordingRegressionTests.RunAll);

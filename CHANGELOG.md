@@ -4,6 +4,10 @@ All notable changes to MSFS Landing Stats are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A helicopter or aircraft standing still could record dozens of soft "landings" per minute when its ground flag dropped for a few frames without any rise. After a few seconds at rest, such ground-flag chatter is no longer a contact, does not create diagnostic captures and does not extend the rollout capture; bounces, settling right after a touchdown and rollout transitions are unchanged.
+
 ## [1.0.2] - 2026-12-17
 
 ### Fixed
