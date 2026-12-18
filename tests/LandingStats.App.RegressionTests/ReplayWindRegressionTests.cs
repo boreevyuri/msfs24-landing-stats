@@ -195,6 +195,19 @@ internal static class ReplayWindRegressionTests
         }
         indicator.Update(null);
         Require(Label(indicator) == "—/—" && !ArrowVisible(indicator), "A telemetry gap clears the last wind reading.");
+
+        // A headwind one degree of longitude from the contact at 70° N: the arrow
+        // opposes the rendered nose, the label keeps the recorded true direction.
+        var distant = Record(90);
+        foreach (var sample in distant.Series) { sample.LatitudeDegrees = 70; sample.WindDirectionDegrees = 90; }
+        distant.Series[1].LongitudeDegrees = 24;
+        Require(LandingReplayTrack.TryCreate(distant, out var distantTrack), "Distant wind track.");
+        var distantWind = ReplayWindIndicator.Create(distant, distantTrack!, LandingReplaySurface.Build(distantTrack!, null), null)!;
+        distantTrack!.TrySample(.2, out pose); distantWind.Update(pose);
+        arrow = new RotateTransform3D(Field<AxisAngleRotation3D>(distantWind, "_arrowRotation")).Transform(new Vector3D(0, 0, -1));
+        var nose = Forward(pose.HeadingDegrees);
+        Near(arrow.X, -nose.X, "A headwind arrow opposes the rendered nose (east)."); Near(arrow.Z, -nose.Z, "A headwind arrow opposes the rendered nose (south).");
+        Require(Label(distantWind) == "090/12", "The wind label keeps the recorded true direction.");
     }
 
     private static void FrozenGeometryAndLocalization()

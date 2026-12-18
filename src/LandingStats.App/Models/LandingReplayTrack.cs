@@ -176,6 +176,8 @@ public sealed class LandingReplayFrame
     public Quaternion Orientation { get; }
     /// <summary>The recorded true heading expressed against the scene's north, as rendered.</summary>
     public double HeadingDegrees { get; }
+    /// <summary>Rotation from true north at this position to the scene's north.</summary>
+    internal double NorthOffsetDegrees => HeadingDegrees - Sample.HeadingTrueDegrees!.Value;
 }
 
 public readonly struct LandingReplayPose
@@ -197,9 +199,10 @@ public readonly struct LandingReplayPose
     public Quaternion Orientation { get; }
     public double TimeSeconds { get; }
     public double HeadingDegrees { get; }
-    public double Value(Func<LandingSeriesPoint, double> selector)
+    public double Value(Func<LandingSeriesPoint, double> selector) => Interpolate(selector(_a.Sample), selector(_b.Sample));
+    internal double FrameValue(Func<LandingReplayFrame, double> selector) => Interpolate(selector(_a), selector(_b));
+    private double Interpolate(double a, double b)
     {
-        var a = selector(_a.Sample); var b = selector(_b.Sample);
         return LandingReplayTrack.Finite(a) && LandingReplayTrack.Finite(b) ? a + (b - a) * _fraction : double.NaN;
     }
 }

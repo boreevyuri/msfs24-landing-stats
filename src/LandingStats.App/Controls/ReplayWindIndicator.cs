@@ -25,6 +25,9 @@ internal sealed class ReplayWindIndicator
     private static readonly Typeface Typeface = new Typeface("Cascadia Mono, Consolas");
     private static readonly Func<LandingSeriesPoint, double> WindEast = point => WindComponent(point, true);
     private static readonly Func<LandingSeriesPoint, double> WindNorth = point => WindComponent(point, false);
+    // The arrow shares the aircraft's scene north; the label keeps the recorded true direction.
+    private static readonly Func<LandingReplayFrame, double> SceneWindEast = frame => WindComponent(frame.Sample, true, frame.NorthOffsetDegrees);
+    private static readonly Func<LandingReplayFrame, double> SceneWindNorth = frame => WindComponent(frame.Sample, false, frame.NorthOffsetDegrees);
     internal Model3DGroup Model { get; } = new Model3DGroup();
     internal Point3D Anchor { get; }
 
@@ -122,7 +125,8 @@ internal sealed class ReplayWindIndicator
         if (_arrowVisibility.ScaleX != scale) _arrowVisibility.ScaleX = _arrowVisibility.ScaleY = _arrowVisibility.ScaleZ = scale;
         if (showArrow)
         {
-            var rotation = -(direction + 180) % 360;
+            var sceneDirection = (Math.Atan2(pose!.Value.FrameValue(SceneWindEast), pose.Value.FrameValue(SceneWindNorth)) * 180 / Math.PI + 360) % 360;
+            var rotation = -(sceneDirection + 180) % 360;
             if (_arrowRotation.Angle != rotation) _arrowRotation.Angle = rotation;
         }
         var heading = (int)Math.Round(direction, MidpointRounding.AwayFromZero) % 360;
@@ -131,13 +135,13 @@ internal sealed class ReplayWindIndicator
         if (_labelText != label) { _labelText = label; UpdateLabel(); }
     }
 
-    private static double WindComponent(LandingSeriesPoint point, bool east)
+    private static double WindComponent(LandingSeriesPoint point, bool east, double northOffsetDegrees = 0)
     {
         var speed = point.WindSpeedKnots; var direction = point.WindDirectionDegrees;
         if (!LandingReplayTrack.Finite(speed) || speed < 0) return double.NaN;
         if (speed == 0) return 0;
         if (!LandingReplayTrack.Finite(direction) || direction < 0 || direction > 360) return double.NaN;
-        var radians = direction * Math.PI / 180;
+        var radians = (direction + northOffsetDegrees) * Math.PI / 180;
         // Interpolate measured wind vectors, so 359 -> 001 stays north and opposing winds can become calm.
         return speed * (east ? Math.Sin(radians) : Math.Cos(radians));
     }
