@@ -68,6 +68,7 @@ public partial class MainWindow
     }
 
     private bool _updateCheckRunning;
+    private static readonly bool LocalBuildDisablesUpdates = true;
     private string? _updatePhase;
     private bool CanInstallUpdate()
     {
@@ -117,6 +118,8 @@ public partial class MainWindow
 
     private async Task CheckForUpdateAsync()
     {
+        // Local build: never replace this executable with a published release.
+        if (LocalBuildDisablesUpdates) return;
         if (_isClosed || _updateCheckRunning) return;
         _updateCheckRunning = true;
         try
