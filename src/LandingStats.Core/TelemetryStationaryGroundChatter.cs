@@ -33,118 +33,146 @@ internal sealed class TelemetryStationaryGroundChatter
     /// <summary>
     /// The rest band is anchored at most this long ago. A helicopter idling on
     /// its skids creeps (recorded: 4 degrees of heading in 15 s) without leaving
-    /// rest; motion faster than the band per window ends it.
+    /// rest; motion faster than the band per window ends it. A longer gap between
+    /// observations ends the rest too: unobserved time is no evidence of rest.
     /// </summary>
     internal const double RestWindowSeconds = 1;
 
-    private double _restStart = double.NaN;
-    private double _anchorTime = double.NaN;
-    private Pose _rest;
-    private double _groundTime = double.NaN;
-    private Pose _ground;
-    private bool _airborne;
-    private bool _stationaryRun;
+    private State _state = State.Empty;
+    // A same-instant numeric revision replaces the previous delivery, as offline
+    // deduplication keeps only the last one. Live-only: a checkpoint restores
+    // the state after the last delivery, and the next delivery starts afresh.
+    private State _beforeLast = State.Empty;
+    private TelemetrySample? _last;
 
     /// <summary>Observes an active-physics sample. Returns true for the ground sample that ends a chatter run.</summary>
     public bool Observe(TelemetrySample sample)
     {
+        var time = TelemetryAnalysisFrames.TimeOf(sample);
+        if (_last != null && TelemetryDeduplicator.SameDiscreteState(_last, sample) &&
+            Math.Abs(TelemetryAnalysisFrames.TimeOf(_last) - time) <= TelemetryDeduplicator.TimeToleranceSeconds)
+            _state = _beforeLast;
+        _beforeLast = _state;
+        _last = sample;
         if (!sample.MotionSimulation)
         {
-            Reset();
+            _state = State.Empty;
             return false;
         }
 
-        var time = TelemetryAnalysisFrames.TimeOf(sample);
+        var s = _state;
+        if (AnalysisNumericPolicy.IsFinite(s.LastTime) && AnalysisNumericPolicy.IsFinite(time) &&
+            (time - s.LastTime > RestWindowSeconds || s.LastTime - time > TelemetryDeduplicator.TimeToleranceSeconds))
+            s = State.Empty;
         var pose = new Pose(sample);
-        var stationary = AnalysisNumericPolicy.IsFinite(time) && pose.Finite &&
+        // Legacy 22-column captures have no altitude or heading columns; the
+        // parser leaves all three at zero. Missing channels keep the ordinary rule.
+        var channels = !(sample.PlaneAltitudeFeet == 0 && sample.GroundAltitudeFeet == 0 && sample.HeadingTrueDegrees == 0);
+        var stationary = AnalysisNumericPolicy.IsFinite(time) && pose.Finite && channels &&
             AnalysisNumericPolicy.IsFinite(sample.GroundSpeedKnots) && Math.Abs(sample.GroundSpeedKnots) <= MaximumGroundSpeedKnots;
-        var resting = AnalysisNumericPolicy.IsFinite(_restStart);
+        var resting = AnalysisNumericPolicy.IsFinite(s.RestStart);
+        var chatter = false;
         if (sample.OnGround)
         {
-            var chatter = _airborne && _stationaryRun && stationary && Settled(pose) &&
-                _groundTime - _restStart >= MinimumRestSeconds;
+            var settled = stationary && Settled(s, pose);
+            chatter = s.Airborne && s.StationaryRun && settled && s.GroundTime - s.RestStart >= MinimumRestSeconds;
             if (!stationary)
             {
-                Reset();
+                _state = State.Empty;
                 return false;
             }
-            // A run that moved or rose, or motion beyond the rest band, starts a new rest here.
-            if (!resting || (_airborne && !_stationaryRun) || !_rest.Within(pose))
+            // A run that moved or rose, a return that rose, or motion beyond the
+            // rest band starts a new rest here.
+            if (!resting || (s.Airborne && (!s.StationaryRun || !settled)) || !s.Rest.Within(pose))
             {
-                _restStart = _anchorTime = time;
-                _rest = pose;
+                s.RestStart = s.AnchorTime = time;
+                s.Rest = pose;
             }
-            else if (time - _anchorTime >= RestWindowSeconds)
+            else if (time - s.AnchorTime >= RestWindowSeconds)
             {
-                _anchorTime = time;
-                _rest = pose;
+                s.AnchorTime = time;
+                s.Rest = pose;
             }
-            _groundTime = time;
-            _ground = pose;
-            _airborne = false;
-            _stationaryRun = false;
-            return chatter;
+            s.GroundTime = time;
+            s.Ground = pose;
+            s.Airborne = false;
+            s.StationaryRun = false;
         }
-
-        if (!_airborne)
+        else
         {
-            _airborne = true;
-            _stationaryRun = resting;
+            if (!s.Airborne)
+            {
+                s.Airborne = true;
+                s.StationaryRun = resting;
+            }
+            if (s.StationaryRun && (!stationary || !Settled(s, pose))) s.StationaryRun = false;
         }
-        if (_stationaryRun && (!stationary || !Settled(pose))) _stationaryRun = false;
-        return false;
+        s.LastTime = AnalysisNumericPolicy.IsFinite(time) ? time : double.NaN;
+        _state = s;
+        return chatter;
     }
 
     public void Reset()
     {
-        _restStart = _anchorTime = _groundTime = double.NaN;
-        _rest = _ground = default;
-        _airborne = false;
-        _stationaryRun = false;
+        _state = _beforeLast = State.Empty;
+        _last = null;
     }
 
     public void WriteCheckpoint(BinaryWriter writer)
     {
-        writer.Write(_restStart);
-        writer.Write(_anchorTime);
-        _rest.Write(writer);
-        writer.Write(_groundTime);
-        _ground.Write(writer);
-        writer.Write(_airborne);
-        writer.Write(_stationaryRun);
+        var s = _state;
+        writer.Write(s.RestStart);
+        writer.Write(s.AnchorTime);
+        s.Rest.Write(writer);
+        writer.Write(s.GroundTime);
+        s.Ground.Write(writer);
+        writer.Write(s.Airborne);
+        writer.Write(s.StationaryRun);
+        writer.Write(s.LastTime);
     }
 
     public void RestoreCheckpoint(BinaryReader reader)
     {
-        var restStart = reader.ReadDouble();
-        var anchorTime = reader.ReadDouble();
-        var rest = Pose.Read(reader);
-        var groundTime = reader.ReadDouble();
-        var ground = Pose.Read(reader);
-        var airborne = ReadBoolean(reader);
-        var stationaryRun = ReadBoolean(reader);
-        var known = AnalysisNumericPolicy.IsFinite(groundTime);
-        if (AnalysisNumericPolicy.IsFinite(restStart) != known || AnalysisNumericPolicy.IsFinite(anchorTime) != known ||
-            (known && (restStart > anchorTime || anchorTime > groundTime || !rest.Finite || !ground.Finite)) ||
-            (!known && (rest.Any || ground.Any)) || (stationaryRun && (!airborne || !known)))
+        var s = State.Empty;
+        s.RestStart = reader.ReadDouble();
+        s.AnchorTime = reader.ReadDouble();
+        s.Rest = Pose.Read(reader);
+        s.GroundTime = reader.ReadDouble();
+        s.Ground = Pose.Read(reader);
+        s.Airborne = ReadBoolean(reader);
+        s.StationaryRun = ReadBoolean(reader);
+        s.LastTime = reader.ReadDouble();
+        var known = AnalysisNumericPolicy.IsFinite(s.GroundTime);
+        var observed = AnalysisNumericPolicy.IsFinite(s.LastTime);
+        if (AnalysisNumericPolicy.IsFinite(s.RestStart) != known || AnalysisNumericPolicy.IsFinite(s.AnchorTime) != known ||
+            (known && (s.RestStart > s.AnchorTime || s.AnchorTime > s.GroundTime || !s.Rest.Finite || !s.Ground.Finite || !observed || s.GroundTime > s.LastTime)) ||
+            (!known && (s.Rest.Any || s.Ground.Any)) || (s.StationaryRun && (!s.Airborne || !known)) || (!observed && s.Airborne) ||
+            double.IsInfinity(s.LastTime))
             throw new InvalidDataException("Invalid stationary ground-chatter checkpoint.");
-        _restStart = restStart;
-        _anchorTime = anchorTime;
-        _rest = rest;
-        _groundTime = groundTime;
-        _ground = ground;
-        _airborne = airborne;
-        _stationaryRun = stationaryRun;
+        _state = _beforeLast = s;
+        _last = null;
     }
 
-    private bool Settled(Pose pose) =>
-        pose.Height - _ground.Height <= MaximumRiseFeet && pose.Agl - _ground.Agl <= MaximumRiseFeet && _rest.Within(pose);
+    private static bool Settled(State s, Pose pose) =>
+        pose.Height - s.Ground.Height <= MaximumRiseFeet && pose.Agl - s.Ground.Agl <= MaximumRiseFeet && s.Rest.Within(pose);
 
     private static bool ReadBoolean(BinaryReader reader)
     {
         var value = reader.ReadByte();
         if (value > 1) throw new InvalidDataException("Invalid stationary ground-chatter flag.");
         return value != 0;
+    }
+
+    private struct State
+    {
+        public double RestStart, AnchorTime, GroundTime, LastTime;
+        public Pose Rest, Ground;
+        public bool Airborne, StationaryRun;
+
+        public static State Empty => new State
+        {
+            RestStart = double.NaN, AnchorTime = double.NaN, GroundTime = double.NaN, LastTime = double.NaN,
+        };
     }
 
     private readonly struct Pose

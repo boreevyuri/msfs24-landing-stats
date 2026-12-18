@@ -162,6 +162,11 @@ internal sealed partial class LandingEpisodeCoordinator
     private double _lastSimulationTime = double.NaN;
     private double _episodeStartTime;
     private double? _lastContactTime;
+    // The latest ground return rejected as stationary chatter. Offline analysis
+    // of a capture sees only its pre-roll, which can begin inside the rest that
+    // justified the rejection; a capture never copies pre-roll up to it.
+    private long _lastChatterSequence, _lastChatterSegment;
+    private double _lastChatterTime = double.NaN;
     private readonly TelemetryContactContinuity _contactContinuity = new TelemetryContactContinuity();
     private readonly LandingRolloutContinuity _rollout = new LandingRolloutContinuity();
     private readonly List<RecordedLandingContact> _recordedContacts = new List<RecordedLandingContact>();
@@ -323,6 +328,8 @@ internal sealed partial class LandingEpisodeCoordinator
         // an automatic capture, even when SDK lifecycle state says Running.
         // Stationary ground-flag chatter is not a flight and is not retained.
         var stationaryChatter = rejectedContact && _contactContinuity.RejectedStationaryChatter;
+        if (stationaryChatter)
+        { _lastChatterSequence = sample.Sequence; _lastChatterSegment = sample.FlightSegment; _lastChatterTime = sampleTime; }
         var diagnosticContact = rejectedContact && !stationaryChatter && HasActiveAirbornePreRoll(sample);
         var wasRecording = _episodeSamples != null;
         var startedNow = false;
@@ -340,7 +347,9 @@ internal sealed partial class LandingEpisodeCoordinator
             AppendEpisodeSample(sample);
         }
 
-        if ((_requireReplayHandoffHistory || _awaitingRecoveryFlight) && (isContact || rejectedContact))
+        // Stationary chatter is neither a flight nor its end: it leaves a pending
+        // replay or recovery handoff to the next real transition.
+        if ((_requireReplayHandoffHistory || _awaitingRecoveryFlight) && (isContact || rejectedContact && !stationaryChatter))
         {
             var replay = _requireReplayHandoffHistory;
             _requireReplayHandoffHistory = false;
@@ -476,7 +485,18 @@ internal sealed partial class LandingEpisodeCoordinator
         _episodeControlSources = _controlInputSources().ToArray();
         _recordedContacts.Clear();
         _episodeSamples = new List<TelemetrySample>(_preRoll.Count + 4096);
-        foreach (var sample in _preRoll)
+        var chatterTrimmed = 0;
+        if (!double.IsNaN(_lastChatterTime))
+        {
+            var index = 0;
+            foreach (var sample in _preRoll)
+            {
+                index++;
+                if (sample.Sequence == _lastChatterSequence && sample.FlightSegment == _lastChatterSegment && TimeOf(sample) == _lastChatterTime)
+                    chatterTrimmed = index;
+            }
+        }
+        foreach (var sample in _preRoll.Skip(chatterTrimmed))
         {
             _episodeSamples.Add(sample);
         }
@@ -496,6 +516,7 @@ internal sealed partial class LandingEpisodeCoordinator
             new Dictionary<string, double>
             {
                 ["pre_roll_sample_count"] = _episodeSamples.Count,
+                ["pre_roll_chatter_trimmed_count"] = chatterTrimmed,
                 ["agl_feet"] = trigger.AboveGroundLevelFeet,
                 ["vertical_velocity_fps"] = trigger.VelocityWorldYFps,
                 ["gate_agl_feet"] = CaptureStartAglFeet,

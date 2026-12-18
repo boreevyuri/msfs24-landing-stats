@@ -60,6 +60,7 @@ internal sealed partial class LandingEpisodeCoordinator
         foreach (var contact in _recordedContacts) contact.Write(writer);
         writer.Write(_awaitingRecoveryFlight);
         _contactContinuity.WriteChatterCheckpoint(writer);
+        writer.Write(_lastChatterSequence); writer.Write(_lastChatterSegment); writer.Write(_lastChatterTime);
         return stream.ToArray();
     }
     internal static LandingEpisodeCoordinator RestoreCheckpoint(byte[] bytes, IEpisodeFacilityPort facilities, Func<double> hostSeconds,
@@ -149,7 +150,12 @@ internal sealed partial class LandingEpisodeCoordinator
             for (var i = 0; i < count; i++) value._recordedContacts.Add(RecordedLandingContact.Read(reader));
         }
         if (version >= 0x4243454c) value._awaitingRecoveryFlight = RuntimeCheckpointCodec.ReadBoolean(reader);
-        if (version >= 0x4343454c) value._contactContinuity.RestoreChatterCheckpoint(reader);
+        if (version >= 0x4343454c)
+        {
+            value._contactContinuity.RestoreChatterCheckpoint(reader);
+            value._lastChatterSequence = reader.ReadInt64(); value._lastChatterSegment = reader.ReadInt64(); value._lastChatterTime = reader.ReadDouble();
+            if (double.IsInfinity(value._lastChatterTime)) throw new InvalidDataException("Invalid stationary-chatter boundary.");
+        }
         if (double.IsInfinity(value._axisElevatorResetHostSeconds) || value._axisElevatorResetHostSeconds < 0)
             throw new InvalidDataException("Invalid simulator control reset boundary.");
         if (stream.Position != stream.Length || value._nextEpisodeId < 0 || value._activeEpisodeId < 0 || value._activeEpisodeId > value._nextEpisodeId || value._flightSegment < 0 ||

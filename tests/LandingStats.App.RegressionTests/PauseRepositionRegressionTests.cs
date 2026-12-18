@@ -35,10 +35,12 @@ internal static class PauseRepositionRegressionTests
         var expected = GroundRepositionRegressionTests.RestoreContactCheckpoint(checkpoint);
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) expected.WriteChatterCheckpoint(writer);
-        var length = checked((int)stream.Length);
+        // The continuity's chatter state, then the recorder's last rejected chatter boundary.
+        const int boundary = sizeof(long) + sizeof(long) + sizeof(double);
+        var length = checked((int)stream.Length + boundary);
         Check(BitConverter.ToInt32(checkpoint, 0) == 0x4343454c && checkpoint.Length > length + sizeof(int),
             "Legacy fixture is not a complete ground-chatter coordinator checkpoint.");
-        Check(checkpoint.Skip(checkpoint.Length - length).SequenceEqual(stream.ToArray()),
+        Check(checkpoint.Skip(checkpoint.Length - length).Take(length - boundary).SequenceEqual(stream.ToArray()),
             "The serialized recorder ground-chatter state does not match the checkpoint tail.");
         var legacy = checkpoint.Take(checkpoint.Length - length).ToArray();
         Array.Copy(BitConverter.GetBytes(0x4243454c), legacy, sizeof(int));

@@ -71,11 +71,14 @@ public sealed class TelemetryContactContinuity
                 Reset();
                 return false;
             }
+            // Released physics is real motion: it can establish rest for the
+            // stationary-chatter rule before the first airborne interval.
+            _groundChatter.Observe(sample);
             if (sample.OnGround)
             {
                 // Released ground observations cannot establish an airborne
                 // interval, but they do support the next departure's motion.
-                ResetAirborneWitness();
+                ResetAirborneWitness(resetChatter: false);
                 return false;
             }
             // The first released airborne point starts an interval. Its preceding
@@ -126,10 +129,10 @@ public sealed class TelemetryContactContinuity
         ResetAirborneWitness();
     }
 
-    private void ResetAirborneWitness()
+    private void ResetAirborneWitness(bool resetChatter = true)
     {
         _airborne = false;
-        _groundChatter.Reset();
+        if (resetChatter) _groundChatter.Reset();
         _releasedAirSource = null;
         _releasedAirTime = double.NaN;
         _releasedAirSegment = 0;

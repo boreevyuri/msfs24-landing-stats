@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using LandingStats.App.Telemetry;
 using LandingStats.Core;
 
 namespace LandingStats.App.RegressionTests;
@@ -28,6 +29,105 @@ internal static class StationaryGroundChatterRegressionTests
         CheckpointsPreserveAPendingChatterRun();
         RestSurvivesPreRollRestriction();
         MotionOnTheGroundRestartsTheRest();
+        PreRollStartsAfterRejectedChatter();
+        SameInstantRevisionsFollowTheLastDelivery();
+        RestAccumulatesAfterSourceRelease();
+        RisingReturnRestartsTheRest();
+        ObservationGapsEndTheRest();
+        LegacyCaptureWithoutHeightKeepsTheOrdinaryRule();
+        ChatterLeavesARecoveryHandoffPending();
+    }
+
+    private static void PreRollStartsAfterRejectedChatter()
+    {
+        // A descending chatter frame opens a capture that its return discards.
+        // A short hop later starts a real capture whose 15 s pre-roll still holds
+        // that chatter but only 1.5 s of the rest before it.
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        foreach (var sample in Parked(0, 4).Concat(Chatter(4, 2, .02, descending: true)).Concat(Parked(4.1, 14))) harness.Feed(sample);
+        Check(!harness.Coordinator.IsRecording && harness.Captures.Count == 0, "Chatter left a capture open or saved one.");
+        for (var time = 14.02; time < 17 - 1e-9; time += .02)
+        {
+            var lift = Frame(time, false, (time - 14) * 10, 0);
+            lift.VelocityWorldYFps = lift.VerticalSpeedFps = 10;
+            harness.Feed(lift);
+        }
+        foreach (var sample in Descent(17, 18).Concat(Parked(18, 40))) harness.Feed(sample);
+        harness.Coordinator.Stop();
+        var landing = harness.Captures.Single(c => !c.IsDiagnosticOnly).Samples;
+        Check(landing[0].SimulationTimeSeconds > 4.05 && landing[0].SimulationTimeSeconds < 5,
+            "The capture copied pre-roll up to the rejected chatter, or dropped history after it.");
+        Check(TouchdownAnalysis.Analyze(landing).Count == 1, "Stored analysis turned rejected chatter into a landing contact.");
+    }
+
+    private static void SameInstantRevisionsFollowTheLastDelivery()
+    {
+        // Offline deduplication keeps the last delivery of one instant; live
+        // detection must decide on that same observation.
+        foreach (var (first, last, contacts) in new[] { (4d, .3, 0), (.3, 4d, 1) })
+        {
+            var run = Chatter(4, 2, .02).ToArray();
+            var revised = Frame(run[0].SimulationTimeSeconds, false, .02, first);
+            revised.VelocityWorldYFps = run[0].VelocityWorldYFps;
+            run[0].GroundSpeedKnots = last;
+            var samples = Parked(0, 4).Concat(new[] { revised }).Concat(run).ToArray();
+            Check(Count(samples) == contacts && Count(TelemetryDeduplicator.Deduplicate(samples)) == contacts,
+                $"A {first} kt delivery revised to {last} kt at the same instant was decided on the superseded value.");
+        }
+    }
+
+    private static void RestAccumulatesAfterSourceRelease()
+    {
+        // A freeze ends; released physics then rests on the ground before chatter.
+        var index = 0;
+        TelemetrySample Observed(TelemetrySample sample, int mask)
+        { sample.SourceEvidence = ReplaySourceCoreRegressionTests.Evidence(observed: 1000 + 10 * index, frame: 1100 + 10 * index, mask: mask); index++; return sample; }
+        var frozen = Parked(0, 1).Select(sample => Observed(sample, 7));
+        var released = Parked(1, 5).Concat(Chatter(5, 2, .02)).Concat(Parked(5.1, 6)).Select(sample => Observed(sample, 0));
+        Check(Count(frozen.Concat(released).ToArray()) == 0, "Released physics at rest did not establish the rest for chatter.");
+        var early = Parked(0, 1).Select(sample => Observed(sample, 7))
+            .Concat(Parked(1, 2).Concat(Chatter(2, 2, .02)).Select(sample => Observed(sample, 0))).ToArray();
+        Check(Count(early) == 1, "Frozen samples counted as rest.");
+    }
+
+    private static void RisingReturnRestartsTheRest()
+    {
+        // The return lands 0.15 ft higher: a contact, and the next small run
+        // right after it is a bounce, not chatter of the earlier rest.
+        var run = Chatter(4, 2, .02).ToArray();
+        run[run.Length - 1].PlaneAltitudeFeet += .15; run[run.Length - 1].AboveGroundLevelFeet += .15;
+        Check(Count(Parked(0, 4).Concat(run).Concat(Chatter(4.2, 2, .17)).ToArray()) == 2,
+            "A return that rose inherited the previous rest and suppressed the following bounce.");
+    }
+
+    private static void ObservationGapsEndTheRest()
+    {
+        var sparse = new[] { Frame(0, true, 0, .3), Frame(4, true, 0, .3) }.Concat(Chatter(4, 2, .02)).ToArray();
+        Check(Count(sparse) == 1, "Unobserved time counted as rest.");
+        var gap = Parked(0, 2).Concat(Parked(3.5, 5)).Concat(Chatter(5, 2, .02)).ToArray();
+        Check(Count(gap) == 1, "Rest continued across a telemetry gap.");
+    }
+
+    private static void LegacyCaptureWithoutHeightKeepsTheOrdinaryRule()
+    {
+        // The 22-column legacy CSV has no altitude or heading columns: zero.
+        var samples = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
+        foreach (var sample in samples) sample.PlaneAltitudeFeet = sample.GroundAltitudeFeet = sample.HeadingTrueDegrees = 0;
+        Check(Count(samples) == 1, "Absent legacy height channels were treated as stationary evidence.");
+    }
+
+    private static void ChatterLeavesARecoveryHandoffPending()
+    {
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        harness.Coordinator.HandleFlowEvent(SimulatorFlowEvent.BACK_ON_TRACK_START);
+        harness.Coordinator.HandleFlowEvent(SimulatorFlowEvent.BACK_ON_TRACK_DONE);
+        foreach (var sample in Parked(0, 4)) harness.Feed(sample);
+        for (var second = 4; second < 10; second++)
+            foreach (var sample in Chatter(second, 2, .02).Concat(Parked(second + .1, second + 1))) harness.Feed(sample);
+        Check((bool)RecorderTestAccess.Get(harness.Coordinator, "_awaitingRecoveryFlight")!,
+            "Chatter consumed the pending aircraft-recovery handoff.");
+        harness.Coordinator.Stop();
+        Check(harness.Captures.Count == 0, "Chatter after an aircraft recovery reset the rest and produced captures.");
     }
 
     private static void RecordedSkidChatterIsNotAContact()
