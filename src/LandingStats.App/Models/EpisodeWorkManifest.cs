@@ -34,13 +34,14 @@ internal sealed class EpisodeWorkManifest
 
     /// <summary>
     /// Deadlines this episode is known to have exceeded. Manifests written before
-    /// <see cref="TimeoutCount"/> existed only kept the total failure count; one
-    /// that is still pending after a cancellation was failing on deadlines, since
-    /// repeated other failures make the episode terminal within one session.
+    /// <see cref="TimeoutCount"/> existed kept only the total failure count and the
+    /// last failure, which cannot tell earlier storage failures from deadlines.
+    /// Their history counts as at most one deadline, so a legacy episode spends one
+    /// ordinary budget before a restart restricts it.
     /// </summary>
     internal int KnownTimeouts => TimeoutCount != 0 ? TimeoutCount :
-        (LastFailure ?? "").StartsWith(nameof(OperationCanceledException) + ":", StringComparison.Ordinal) ||
-        (LastFailure ?? "").StartsWith(nameof(System.Threading.Tasks.TaskCanceledException) + ":", StringComparison.Ordinal) ? FailureCount : 0;
+        FailureCount > 0 && ((LastFailure ?? "").StartsWith(nameof(OperationCanceledException) + ":", StringComparison.Ordinal) ||
+        (LastFailure ?? "").StartsWith(nameof(System.Threading.Tasks.TaskCanceledException) + ":", StringComparison.Ordinal)) ? 1 : 0;
 
     public void CopyFrom(EpisodeWorkManifest value)
     {

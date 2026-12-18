@@ -6,7 +6,7 @@ All notable changes to MSFS Landing Stats are documented in this file.
 
 ### Fixed
 
-- Landings recorded while the aircraft barely moved, such as a hovering helicopter, could keep one CPU core busy for a long time after every start because their report never finished. These reports now complete in seconds, including landings already stuck in earlier versions, and an episode that repeatedly exceeds its analysis deadline gets only one attempt on later starts.
+- Landings recorded while the aircraft barely moved, such as a hovering helicopter, could keep one CPU core busy for a long time after every start because their report never finished. These reports now complete in seconds, landings already stuck in earlier versions complete after at most one more start, and an episode that repeatedly exceeds its analysis deadline gets only one attempt on later starts.
 
 ## [1.0.2] - 2026-12-17
 

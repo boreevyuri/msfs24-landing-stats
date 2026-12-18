@@ -120,12 +120,14 @@ internal sealed class EpisodeRuntimeOwner
                         // transaction for restart recovery, but stop spending this
                         // session's bounded retry budget on the same slow episode.
                         // An episode that already exhausted a full budget in an
-                        // earlier session gets one attempt per start, not another
-                        // five deadlines of worker CPU.
-                        var budget = _timeoutsBeforeSession.TryGetValue(id, out var before) && before >= SessionTimeoutBudget ? 1 : SessionTimeoutBudget;
-                        var suspended = timeouts >= budget;
+                        // earlier session gets one attempt per start, whatever
+                        // that attempt fails with, not another session of retries.
+                        var exhaustedEarlier = _timeoutsBeforeSession.TryGetValue(id, out var before) && before >= SessionTimeoutBudget;
+                        var suspended = timeouts >= SessionTimeoutBudget || exhaustedEarlier && !terminal;
                         if (suspended) _suspended.Add(id);
-                        Failed?.Invoke(id, suspended ? "Analysis retry budget exhausted after repeated timeouts; inputs retained for retry on the next application start. " + error : error.ToString());
+                        Failed?.Invoke(id, !suspended ? error.ToString() : (exhaustedEarlier
+                            ? "Analysis attempt failed after an earlier session exhausted its deadline budget; inputs retained for retry on the next application start. "
+                            : "Analysis retry budget exhausted after repeated timeouts; inputs retained for retry on the next application start. ") + error);
                     }
                 }
                 owner.Progress(worked, DependencyWait.Idle);

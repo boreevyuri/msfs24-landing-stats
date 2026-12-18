@@ -74,6 +74,22 @@ internal static class RetainedAnalysisRegressionTests
             }
             Check(nextFailures == 1 && store.Read(initial.Id).TimeoutCount == 6 && !store.Read(initial.Id).IsFailed && !store.HasFailed(initial.Id),
                 "A previously exhausted episode spent more than one deadline on the next start or became terminal.");
+
+            // A worker failure other than a deadline is also that start's only attempt.
+            var crashFailures = 0; var crashSuspended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var crashing = new EpisodeRuntimeOwner(store, new EpisodeWorkCoordinator(store, null, repository, gate,
+                new RetainedAnalysisExecutor(engines, scratch, store, Guid.NewGuid(), clock, _ => "crash")), archives, outbox, _ => { }, TimeSpan.FromSeconds(1));
+            crashing.Failed += (id, message) => { if (id == slow.PersistentId) { Interlocked.Increment(ref crashFailures); if (message.Contains("inputs retained")) crashSuspended.TrySetResult(true); } };
+            using (var crashGeneration = new ManagedComponentGeneration(1, crashing.RunAsync))
+            {
+                await crashGeneration.StartAsync(CancellationToken.None);
+                if (await Task.WhenAny(crashSuspended.Task, Task.Delay(TimeSpan.FromSeconds(30))) != crashSuspended.Task)
+                    throw new TimeoutException("A previously exhausted episode was not suspended after a non-deadline failure.");
+                await Task.Delay(TimeSpan.FromSeconds(3)); crashing.Wake(); await Task.Delay(TimeSpan.FromSeconds(1));
+                await crashGeneration.StopAsync(TimeSpan.FromSeconds(10));
+            }
+            Check(crashFailures == 1 && store.Read(initial.Id).TimeoutCount == 6 && !store.Read(initial.Id).IsFailed && !store.HasFailed(initial.Id),
+                "A previously exhausted episode retried a non-deadline failure in the same start or became terminal.");
             var recovery = new RetainedAnalysisExecutor(engines, scratch, store, Guid.NewGuid(), clock);
             var restarted = new EpisodeRuntimeOwner(store, new EpisodeWorkCoordinator(store, null, repository, gate, recovery), archives, outbox, _ => { });
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -138,9 +154,10 @@ internal static class RetainedAnalysisRegressionTests
             Check(parent.Read(id).Stage == EpisodeWorkStage.ReportReady && parent.Read(id).ReportEngine == earlier,
                 "An adopted report was attributed to the attempt that found it rather than the engine that wrote it.");
 
-            // Pending manifests from before TimeoutCount keep their deadline history.
+            // Pending manifests from before TimeoutCount cannot tell earlier storage
+            // failures from deadlines: a trailing deadline counts once.
             var legacy = new EpisodeWorkManifest { FailureCount = 8, LastFailure = "OperationCanceledException: The operation was canceled." };
-            Check(legacy.KnownTimeouts == 8 && new EpisodeWorkManifest { FailureCount = 8, LastFailure = "IOException: disk" }.KnownTimeouts == 0,
+            Check(legacy.KnownTimeouts == 1 && new EpisodeWorkManifest { FailureCount = 8, LastFailure = "IOException: disk" }.KnownTimeouts == 0,
                 "Legacy deadline history was lost or other failures were counted as deadlines.");
             completed = true;
         }

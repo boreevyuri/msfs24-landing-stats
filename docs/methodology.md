@@ -1184,7 +1184,9 @@ invalidates the track. The retained interval still needs at least 200 ms and 5 m
 no more than 200 m/s. Water strips remain ineligible. The ground strip
 is a visualization of the recorded terrain-height profile, not scenery terrain.
 It advances once the ground point has moved at least 0.5 m horizontally, so
-position noise while hovering or parked does not stack overlapping strips.
+position noise while hovering or parked does not stack overlapping strips. A strip
+whose ends coincide horizontally is omitted: a heading change at one point does
+not create ground.
 Facility altitude is a single reference height, not a runway elevation mesh.
 Where the recording passes over the runway footprint, pavement and its markings
 follow the measured longitudinal ground-height profile; outside that observed

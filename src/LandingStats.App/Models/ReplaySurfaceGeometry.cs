@@ -60,6 +60,10 @@ internal sealed class ReplaySurfaceGeometry
             for (var i = 1; i < sides.Length; i++)
             {
                 var a = track.Frames[anchors[i - 1]]; var b = track.Frames[anchors[i]];
+                // Coincident ends (an out-and-back below the anchor step) carry no
+                // displacement; their heading fallbacks would fan a strip around one point.
+                var length = b.Ground - a.Ground;
+                if (length.X * length.X + length.Z * length.Z < 1e-12) continue;
                 var leftA = a.Ground - sides[i - 1]; var rightA = a.Ground + sides[i - 1];
                 var leftB = b.Ground - sides[i]; var rightB = b.Ground + sides[i];
                 AddTerrain(result.Terrain, new[] { leftA, rightA, rightB }, profile);

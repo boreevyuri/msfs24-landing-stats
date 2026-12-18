@@ -174,6 +174,17 @@ internal static class LandingReplaySurfaceRegressionTests
             QueriesMatchRenderedFaces(sidewaysSurface);
         }
 
+        // An out-and-back below the anchor step whose heading turns at the end
+        // keeps only coincident anchors; the turn alone must not fan out ground.
+        var shuttle = Record(90, new[] { 0d, .3, 0 }, 0);
+        shuttle.Series[2].HeadingTrueDegrees = 0;
+        Require(LandingReplayTrack.TryCreate(shuttle, out var shuttleTrack), "short out-and-back fixture");
+        var shuttleSurface = LandingReplaySurface.Build(shuttleTrack!, null);
+        var shuttleOrigin = shuttleTrack!.Frames[0].Ground;
+        Require(shuttleSurface.Terrain.Positions.All(p => Math.Abs(p.X - shuttleOrigin.X) <= 1 && Math.Abs(p.Z - shuttleOrigin.Z) <= 1),
+            "a heading change at one point does not create ground away from the recorded track");
+        QueriesMatchRenderedFaces(shuttleSurface);
+
         var longRecord = Record(0, new[] { -20000d, 20000 }, 0);
         Require(LandingReplayTrack.TryCreate(longRecord, out var longTrack), "long triangle fixture");
         QueriesMatchRenderedFaces(LandingReplaySurface.Build(longTrack!, null));

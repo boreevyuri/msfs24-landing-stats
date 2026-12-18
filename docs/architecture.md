@@ -229,7 +229,9 @@ old engines or their analysis provenance.
 An analysis deadline never makes an episode terminal. Each application start
 allows five deadlines per episode, and the manifest's `TimeoutCount` keeps them
 across starts; an episode that exhausted that budget earlier gets one attempt per
-start. A retained engine can contain a since-fixed defect that keeps a report from
+start, whatever that attempt fails with. A manifest written before `TimeoutCount`
+existed counts a trailing deadline once, because its total failure count cannot
+tell storage failures from deadlines. A retained engine can contain a since-fixed defect that keeps a report from
 ever finishing, so once its episode has exhausted the budget, the running engine
 builds the report from the committed inputs, analysis and facilities instead.
 The analysis, history and measurements keep the retained engine's provenance; the
