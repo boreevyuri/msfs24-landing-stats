@@ -107,11 +107,9 @@ internal sealed class EpisodeRuntimeOwner
                         error is SerializationException || error is ArgumentException || error is InvalidOperationException ||
                         error is OperationCanceledException && !owner.CancellationToken.IsCancellationRequested)
                     {
-                        var count = Math.Min(20, (previous?.Count ?? 0) + 1);
-                        var timeouts = error is OperationCanceledException ? (previous?.Timeouts ?? 0) + 1 : 0;
-                        _retry[id] = new Retry(count, timeouts, Stopwatch.GetTimestamp() + (long)(Math.Min(30, Math.Pow(2, count - 1)) * Stopwatch.Frequency));
-                        var terminal = metadataRead && count >= 5 && !(error is UnauthorizedAccessException) && !(error is OperationCanceledException) &&
-                            (!(error is IOException) || error.GetType().Name == "AnalysisJobException");
+                        var retry = Retry.Next(previous, error, Stopwatch.GetTimestamp());
+                        _retry[id] = retry; var timeouts = retry.Timeouts;
+                        var terminal = metadataRead && retry.Terminal(error);
                         try { if (metadataRead) _store.Fail(id, error, terminal); }
                         catch (Exception storageError) when (storageError is IOException || storageError is UnauthorizedAccessException)
                         { Failed?.Invoke(id, error.Message + "; diagnostic persistence: " + storageError.Message); }
@@ -179,11 +177,27 @@ internal sealed class EpisodeRuntimeOwner
         _presentedHistory.Remove(id); _presentedReport.Remove(id);
         return true;
     }
-    private sealed class Retry
+    internal sealed class Retry
     {
-        public Retry(int count, int timeouts, long after) { Count = count; Timeouts = timeouts; After = after; }
+        public Retry(int count, int timeouts, int failures, long after) { Count = count; Timeouts = timeouts; Failures = failures; After = after; }
         public readonly int Count;
         public readonly int Timeouts;
+        public readonly int Failures;
         public readonly long After;
+
+        /// <summary>
+        /// Deadlines accumulate over the session, whatever fails in between, and
+        /// never count toward a terminal failure: they say nothing about the input.
+        /// </summary>
+        internal static Retry Next(Retry? previous, Exception error, long now)
+        {
+            var count = Math.Min(20, (previous?.Count ?? 0) + 1);
+            var timedOut = error is OperationCanceledException;
+            return new Retry(count, (previous?.Timeouts ?? 0) + (timedOut ? 1 : 0), Math.Min(20, (previous?.Failures ?? 0) + (timedOut ? 0 : 1)),
+                now + (long)(Math.Min(30, Math.Pow(2, count - 1)) * Stopwatch.Frequency));
+        }
+
+        internal bool Terminal(Exception error) => Failures >= 5 && !(error is UnauthorizedAccessException) && !(error is OperationCanceledException) &&
+            (!(error is IOException) || error.GetType().Name == "AnalysisJobException");
     }
 }

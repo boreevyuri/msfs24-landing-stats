@@ -19,6 +19,7 @@ internal sealed class ReplaySurfaceGeometry
     private const double HeightCellMeters = 20;
     internal const double MinimumTerrainStepMeters = .5;
     private const int MaximumDirectionReach = 8;
+    private const double DirectionNoiseSquared = MinimumTerrainStepMeters * MinimumTerrainStepMeters / 4;
     private readonly Dictionary<(int X, int Z), List<int>> _heightCells = new Dictionary<(int, int), List<int>>();
     private readonly List<HeightTriangle> _heightTriangles = new List<HeightTriangle>();
     private readonly List<HeightTriangle> _largeHeightTriangles = new List<HeightTriangle>();
@@ -43,14 +44,15 @@ internal sealed class ReplaySurfaceGeometry
             {
                 var frame = track.Frames[anchors[i]];
                 // The strip runs along the recorded displacement. A reversal
-                // cancels the centred difference; consecutive anchors are spaced,
-                // so a one-sided step is a real direction there. Heading is only
-                // for coincident observations.
+                // cancels the centred difference down to position noise; a
+                // difference under half an anchor step is no direction.
+                // Consecutive anchors are spaced, so a one-sided step is a real
+                // direction there. Heading is only for coincident observations.
                 var side = Side(i - 1, i + 1);
-                if (side.LengthSquared < 1e-12 && i > 0) side = Side(i - 1, i);
-                if (side.LengthSquared < 1e-12 && i + 1 < sides.Length) side = Side(i, i + 1);
-                for (var reach = 2; side.LengthSquared < 1e-12 && reach <= MaximumDirectionReach; reach++) side = Side(i - reach, i + reach);
-                if (side.LengthSquared < 1e-12)
+                if (side.LengthSquared < DirectionNoiseSquared && i > 0) side = Side(i - 1, i);
+                if (side.LengthSquared < DirectionNoiseSquared && i + 1 < sides.Length) side = Side(i, i + 1);
+                for (var reach = 2; side.LengthSquared < DirectionNoiseSquared && reach <= MaximumDirectionReach; reach++) side = Side(i - reach, i + reach);
+                if (side.LengthSquared < DirectionNoiseSquared)
                 {
                     var heading = frame.Sample.HeadingTrueDegrees!.Value * Math.PI / 180;
                     side = new Vector3D(Math.Cos(heading), 0, Math.Sin(heading));

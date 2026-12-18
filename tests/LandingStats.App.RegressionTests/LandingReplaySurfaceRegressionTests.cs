@@ -185,6 +185,16 @@ internal static class LandingReplaySurfaceRegressionTests
             "a heading change at one point does not create ground away from the recorded track");
         QueriesMatchRenderedFaces(shuttleSurface);
 
+        // Out 0.6 m and back to within a millimetre of the start: the centred
+        // difference at the turn is noise across the track, not its direction.
+        var turn = Record(90, new[] { 0d, .6, .3, 0 }, 0);
+        turn.Series[3].LatitudeDegrees += .001 / 111319.49;
+        Require(LandingReplayTrack.TryCreate(turn, out var turnTrack), "noisy reversal fixture");
+        var turnSurface = LandingReplaySurface.Build(turnTrack!, null);
+        var turnMinX = turnTrack!.Frames.Min(f => f.Ground.X); var turnMaxX = turnTrack.Frames.Max(f => f.Ground.X);
+        Require(turnSurface.Terrain.Positions.Count > 0 && turnSurface.Terrain.Positions.All(p => p.X >= turnMinX - .5 && p.X <= turnMaxX + .5),
+            "a noise-sized centred difference at a reversal does not turn the strip along the track");
+
         var longRecord = Record(0, new[] { -20000d, 20000 }, 0);
         Require(LandingReplayTrack.TryCreate(longRecord, out var longTrack), "long triangle fixture");
         QueriesMatchRenderedFaces(LandingReplaySurface.Build(longTrack!, null));

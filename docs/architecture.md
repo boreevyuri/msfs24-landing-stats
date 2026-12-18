@@ -226,8 +226,9 @@ while required landing inputs and facilities still recover. Recovery continues
 to use the session's retained engine; updating the application does not rewrite
 old engines or their analysis provenance.
 
-An analysis deadline never makes an episode terminal. Each application start
-allows five deadlines per episode, and the manifest's `TimeoutCount` keeps them
+An analysis deadline never makes an episode terminal, nor counts toward the five
+other failures that do. Each application start allows five deadlines per episode,
+however other failures interleave, and the manifest's `TimeoutCount` keeps them
 across starts; an episode that exhausted that budget earlier gets one attempt per
 start, whatever that attempt fails with. A manifest written before `TimeoutCount`
 existed counts a trailing deadline once, because its total failure count cannot

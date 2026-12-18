@@ -101,6 +101,54 @@ internal static class RetainedAnalysisRegressionTests
         finally { await generation.StopAsync(TimeSpan.FromSeconds(10)); if (completed) Directory.Delete(root, true); }
     }).GetAwaiter().GetResult();
 
+    /// <summary>
+    /// Four deadlines, a worker failure, then a deadline: the failure is not the
+    /// fifth terminal strike, and the deadline is the fifth of this session.
+    /// </summary>
+    public static void DeadlinesAreCountedApartFromFailures() => Task.Run(async () =>
+    {
+        // A substitute engine's first analysis failure after four deadlines is
+        // one strike; five analysis failures remain terminal.
+        EpisodeRuntimeOwner.Retry? retry = null;
+        for (var i = 0; i < 4; i++) retry = EpisodeRuntimeOwner.Retry.Next(retry, new OperationCanceledException(), 0);
+        var failed = new AnalysisJobException("Retained analysis failed: fixture");
+        retry = EpisodeRuntimeOwner.Retry.Next(retry, failed, 0);
+        Check(!retry.Terminal(failed) && retry.Timeouts == 4, "A first analysis failure after four deadlines became terminal.");
+        retry = null;
+        for (var i = 0; i < 5; i++) retry = EpisodeRuntimeOwner.Retry.Next(retry, failed, 0);
+        Check(retry!.Terminal(failed), "Five analysis failures no longer end the episode.");
+
+        var root = Path.Combine(Path.GetTempPath(), "analysis-deadline-mix-" + Guid.NewGuid().ToString("N"));
+        var engines = Path.Combine(root, "engines"); var scratch = Path.Combine(root, "scratch");
+        var engine = ProcessingEngineLease.Capture(engines, AppDomain.CurrentDomain.BaseDirectory);
+        var store = new EpisodeTransactionStore(Path.Combine(root, "episodes"), engine.Identity);
+        var repository = new LandingRepository(Path.Combine(root, "history")); var gate = new object();
+        var archives = new BugReportRepository(Path.Combine(root, "archives"));
+        var outbox = new DurableOutbox(Path.Combine(root, "outbox"), archives.RootPath);
+        var clock = new RuntimeClockEpoch(Guid.NewGuid(), Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+        var executor = new RetainedAnalysisExecutor(engines, scratch, store, Guid.NewGuid(), clock, generation => generation == 5 ? "crash" : "hang");
+        var owner = new EpisodeRuntimeOwner(store, new EpisodeWorkCoordinator(store, null, repository, gate, executor), archives, outbox, _ => { }, TimeSpan.FromSeconds(1));
+        var episode = new LandingEpisodeEventArgs(1, new[] { new TelemetrySample { SimulationTimeSeconds = 1, MotionSimulation = true } },
+            "fixture", "Deadline aircraft", "T", "M", Array.Empty<AirportFacility>(), Array.Empty<string>(), isDiagnosticOnly: true, persistentId: Guid.NewGuid());
+        var manifest = store.CommitInputs(episode, DateTime.UtcNow, Array.Empty<AirportFacility>(), false, 0);
+        store.CommitFacilities(new RuntimeFinalFacilities(episode.PersistentId, episode.InitialFacilities, null));
+        var failures = 0; var suspended = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.Failed += (id, message) => { if (id == episode.PersistentId) { var n = Interlocked.Increment(ref failures); if (message.Contains("inputs retained")) suspended.TrySetResult(n); } };
+        using var generation = new ManagedComponentGeneration(1, owner.RunAsync);
+        var completed = false;
+        try
+        {
+            await generation.StartAsync(CancellationToken.None);
+            if (await Task.WhenAny(suspended.Task, Task.Delay(TimeSpan.FromSeconds(90))) != suspended.Task)
+                throw new TimeoutException("Five deadlines with a worker failure between them did not suspend the episode.");
+            await generation.StopAsync(TimeSpan.FromSeconds(10));
+            Check(suspended.Task.Result == 6 && !store.HasFailed(manifest.Id) && !store.Read(manifest.Id).IsFailed && store.Read(manifest.Id).TimeoutCount == 5,
+                "A worker failure after four deadlines became terminal, or reset this session's deadline budget.");
+            completed = true;
+        }
+        finally { await generation.StopAsync(TimeSpan.FromSeconds(10)); if (completed) Directory.Delete(root, true); }
+    }).GetAwaiter().GetResult();
+
     public static void ExhaustedRetainedReportUsesCurrentEngine() => Task.Run(async () =>
     {
         var root = Path.Combine(Path.GetTempPath(), "ra-substitute-" + Guid.NewGuid().ToString("N").Substring(0, 8));
