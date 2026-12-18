@@ -226,6 +226,18 @@ while required landing inputs and facilities still recover. Recovery continues
 to use the session's retained engine; updating the application does not rewrite
 old engines or their analysis provenance.
 
+An analysis deadline never makes an episode terminal, nor counts toward the five
+other failures that do. Each application start allows five deadlines per episode,
+however other failures interleave, and the manifest's `TimeoutCount` keeps them
+across starts; an episode that exhausted that budget earlier gets one attempt per
+start, whatever that attempt fails with. A manifest written before `TimeoutCount`
+existed counts a trailing deadline once, because its total failure count cannot
+tell storage failures from deadlines. A retained engine can contain a since-fixed defect that keeps a report from
+ever finishing, so once its episode has exhausted the budget, the running engine
+builds the report from the committed inputs, analysis and facilities instead.
+The analysis, history and measurements keep the retained engine's provenance; the
+manifest records the substitute in `ReportEngine`.
+
 Invalidated elevator events use the source's finite zero placeholders alongside
 `Valid=false` before entering RAW, checkpoints or landing episodes. The receiver
 also accepts older clients' NaN age only when that validity flag is false. It

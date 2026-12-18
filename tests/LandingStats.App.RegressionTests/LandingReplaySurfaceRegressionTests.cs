@@ -137,6 +137,64 @@ internal static class LandingReplaySurfaceRegressionTests
         var stillNoRunway = LandingReplaySurface.Build(still!, null);
         Require(!stillNoRunway.HeightAt(0, 0).HasValue, "a point observation alone does not invent a ground surface");
 
+        // A hovering helicopter: 300 frames within millimetres of one point,
+        // then a 0.6 m/frame departure. Position noise must not stack one
+        // randomly oriented 200 m strip per frame under the hover point.
+        var hoverStations = Enumerable.Range(0, 300).Select(i => .001 * Math.Sin(i * 1.7))
+            .Concat(Enumerable.Range(1, 100).Select(i => i * .6)).ToArray();
+        var hoverRecord = Record(0, hoverStations, 0);
+        for (var i = 0; i < 300; i++) hoverRecord.Series[i].LongitudeDegrees += .001 * Math.Cos(i * 2.3) / 111319.49;
+        Require(LandingReplayTrack.TryCreate(hoverRecord, out var hover), "hover fixture");
+        var hoverSurface = LandingReplaySurface.Build(hover!, null);
+        var hoverTriangles = hoverSurface.Terrain.TriangleIndices.Count / 3;
+        Require(hoverTriangles >= 2 * 100 && hoverTriangles <= 2 * 102, "hover noise adds no ground strips while each departing step keeps its own");
+        QueriesMatchRenderedFaces(hoverSurface);
+
+        // Facing north while drifting east: a retained short final step keeps
+        // the eastbound track direction instead of turning the strip by heading.
+        var drift = Record(90, new[] { 0d, .6, .7 }, 0);
+        foreach (var point in drift.Series) point.HeadingTrueDegrees = 0;
+        Require(LandingReplayTrack.TryCreate(drift, out var drifting), "sideways drift fixture");
+        var driftSurface = LandingReplaySurface.Build(drifting!, null);
+        var driftEnd = drifting!.Frames[drifting.Frames.Count - 1].Ground.X;
+        Require(driftSurface.Terrain.Positions.All(p => p.X <= driftEnd + .01), "a short final step does not extend ground beyond the recorded track");
+        QueriesMatchRenderedFaces(driftSurface);
+
+        // A sub-threshold drift and a back-and-forth shuttle both follow their
+        // eastbound/westbound displacement, never a heading across it.
+        foreach (var stations in new[] { new[] { 0d, .4 }, new[] { 0d, .1 }, Enumerable.Range(0, 40).Select(i => i % 2 * .6).ToArray() })
+        {
+            var sideways = Record(90, stations, 0);
+            foreach (var point in sideways.Series) point.HeadingTrueDegrees = 45;
+            Require(LandingReplayTrack.TryCreate(sideways, out var sidewaysTrack), "sideways fixture");
+            var sidewaysSurface = LandingReplaySurface.Build(sidewaysTrack!, null);
+            var minX = sidewaysTrack!.Frames.Min(f => f.Ground.X); var maxX = sidewaysTrack.Frames.Max(f => f.Ground.X);
+            Require(sidewaysSurface.Terrain.Positions.Count > 0 && sidewaysSurface.Terrain.Positions.All(p => p.X >= minX - .01 && p.X <= maxX + .01),
+                "a short or reversing track keeps its strip across the recorded displacement");
+            QueriesMatchRenderedFaces(sidewaysSurface);
+        }
+
+        // An out-and-back below the anchor step whose heading turns at the end
+        // keeps only coincident anchors; the turn alone must not fan out ground.
+        var shuttle = Record(90, new[] { 0d, .3, 0 }, 0);
+        shuttle.Series[2].HeadingTrueDegrees = 0;
+        Require(LandingReplayTrack.TryCreate(shuttle, out var shuttleTrack), "short out-and-back fixture");
+        var shuttleSurface = LandingReplaySurface.Build(shuttleTrack!, null);
+        var shuttleOrigin = shuttleTrack!.Frames[0].Ground;
+        Require(shuttleSurface.Terrain.Positions.All(p => Math.Abs(p.X - shuttleOrigin.X) <= 1 && Math.Abs(p.Z - shuttleOrigin.Z) <= 1),
+            "a heading change at one point does not create ground away from the recorded track");
+        QueriesMatchRenderedFaces(shuttleSurface);
+
+        // Out 0.6 m and back to within a millimetre of the start: the centred
+        // difference at the turn is noise across the track, not its direction.
+        var turn = Record(90, new[] { 0d, .6, .3, 0 }, 0);
+        turn.Series[3].LatitudeDegrees += .001 / 111319.49;
+        Require(LandingReplayTrack.TryCreate(turn, out var turnTrack), "noisy reversal fixture");
+        var turnSurface = LandingReplaySurface.Build(turnTrack!, null);
+        var turnMinX = turnTrack!.Frames.Min(f => f.Ground.X); var turnMaxX = turnTrack.Frames.Max(f => f.Ground.X);
+        Require(turnSurface.Terrain.Positions.Count > 0 && turnSurface.Terrain.Positions.All(p => p.X >= turnMinX - .5 && p.X <= turnMaxX + .5),
+            "a noise-sized centred difference at a reversal does not turn the strip along the track");
+
         var longRecord = Record(0, new[] { -20000d, 20000 }, 0);
         Require(LandingReplayTrack.TryCreate(longRecord, out var longTrack), "long triangle fixture");
         QueriesMatchRenderedFaces(LandingReplaySurface.Build(longTrack!, null));

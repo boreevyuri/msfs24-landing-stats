@@ -39,6 +39,8 @@ internal sealed class EpisodeRuntimeOwner
     private readonly HashSet<Guid> _presentedReport = new HashSet<Guid>();
     private readonly HashSet<Guid> _terminal = new HashSet<Guid>();
     private readonly HashSet<Guid> _suspended = new HashSet<Guid>();
+    private readonly Dictionary<Guid, int> _timeoutsBeforeSession = new Dictionary<Guid, int>();
+    internal const int SessionTimeoutBudget = 5;
     private readonly TimeSpan _attemptTimeout;
     private long _nextScan;
     private int _wakeRequested = 1;
@@ -77,6 +79,7 @@ internal sealed class EpisodeRuntimeOwner
                         var manifest = _store.ReadForRecovery(id, out _);
                         if (manifest == null) { _retry.Remove(id); Recovered?.Invoke(id); continue; }
                         metadataRead = true;
+                        if (!_timeoutsBeforeSession.ContainsKey(id)) _timeoutsBeforeSession[id] = manifest.KnownTimeouts;
                         if (manifest.IsFailed || _store.HasFailed(id)) { _terminal.Add(id); continue; }
                         if (manifest.Stage == EpisodeWorkStage.Completed) { _retry.Remove(id); _terminal.Add(id); Recovered?.Invoke(id); continue; }
                         if (manifest.Stage < EpisodeWorkStage.InputsCommitted) { _retry.Remove(id); Recovered?.Invoke(id); continue; }
@@ -98,17 +101,17 @@ internal sealed class EpisodeRuntimeOwner
                             // storage failure before this episode leaves the scan.
                             Recovered?.Invoke(id);
                         }
-                        _retry.Remove(id); owner.Progress(true);
+                        // Partial progress ends the backoff, not this session's deadline budget.
+                        if (previous?.Timeouts > 0) _retry[id] = Retry.Progressed(previous); else _retry.Remove(id);
+                        owner.Progress(true);
                     }
                     catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is InvalidDataException ||
                         error is SerializationException || error is ArgumentException || error is InvalidOperationException ||
                         error is OperationCanceledException && !owner.CancellationToken.IsCancellationRequested)
                     {
-                        var count = Math.Min(20, (previous?.Count ?? 0) + 1);
-                        var timeouts = error is OperationCanceledException ? (previous?.Timeouts ?? 0) + 1 : 0;
-                        _retry[id] = new Retry(count, timeouts, Stopwatch.GetTimestamp() + (long)(Math.Min(30, Math.Pow(2, count - 1)) * Stopwatch.Frequency));
-                        var terminal = metadataRead && count >= 5 && !(error is UnauthorizedAccessException) && !(error is OperationCanceledException) &&
-                            (!(error is IOException) || error.GetType().Name == "AnalysisJobException");
+                        var retry = Retry.Next(previous, error, Stopwatch.GetTimestamp());
+                        _retry[id] = retry; var timeouts = retry.Timeouts;
+                        var terminal = metadataRead && retry.Terminal(error);
                         try { if (metadataRead) _store.Fail(id, error, terminal); }
                         catch (Exception storageError) when (storageError is IOException || storageError is UnauthorizedAccessException)
                         { Failed?.Invoke(id, error.Message + "; diagnostic persistence: " + storageError.Message); }
@@ -116,9 +119,15 @@ internal sealed class EpisodeRuntimeOwner
                         // A deadline says nothing about input validity. Preserve the
                         // transaction for restart recovery, but stop spending this
                         // session's bounded retry budget on the same slow episode.
-                        var suspended = timeouts >= 5;
+                        // An episode that already exhausted a full budget in an
+                        // earlier session gets one attempt per start, whatever
+                        // that attempt fails with, not another session of retries.
+                        var exhaustedEarlier = _timeoutsBeforeSession.TryGetValue(id, out var before) && before >= SessionTimeoutBudget;
+                        var suspended = timeouts >= SessionTimeoutBudget || exhaustedEarlier && !terminal;
                         if (suspended) _suspended.Add(id);
-                        Failed?.Invoke(id, suspended ? "Analysis retry budget exhausted after repeated timeouts; inputs retained for retry on the next application start. " + error : error.ToString());
+                        Failed?.Invoke(id, !suspended ? error.ToString() : (exhaustedEarlier
+                            ? "Analysis attempt failed after an earlier session exhausted its deadline budget; inputs retained for retry on the next application start. "
+                            : "Analysis retry budget exhausted after repeated timeouts; inputs retained for retry on the next application start. ") + error);
                     }
                 }
                 owner.Progress(worked, DependencyWait.Idle);
@@ -170,11 +179,29 @@ internal sealed class EpisodeRuntimeOwner
         _presentedHistory.Remove(id); _presentedReport.Remove(id);
         return true;
     }
-    private sealed class Retry
+    internal sealed class Retry
     {
-        public Retry(int count, int timeouts, long after) { Count = count; Timeouts = timeouts; After = after; }
+        public Retry(int count, int timeouts, int failures, long after) { Count = count; Timeouts = timeouts; Failures = failures; After = after; }
         public readonly int Count;
         public readonly int Timeouts;
+        public readonly int Failures;
         public readonly long After;
+
+        /// <summary>
+        /// Deadlines accumulate over the session, whatever fails in between, and
+        /// never count toward a terminal failure: they say nothing about the input.
+        /// </summary>
+        internal static Retry Next(Retry? previous, Exception error, long now)
+        {
+            var count = Math.Min(20, (previous?.Count ?? 0) + 1);
+            var timedOut = error is OperationCanceledException;
+            return new Retry(count, (previous?.Timeouts ?? 0) + (timedOut ? 1 : 0), Math.Min(20, (previous?.Failures ?? 0) + (timedOut ? 0 : 1)),
+                now + (long)(Math.Min(30, Math.Pow(2, count - 1)) * Stopwatch.Frequency));
+        }
+
+        internal static Retry Progressed(Retry previous) => new Retry(0, previous.Timeouts, 0, 0);
+
+        internal bool Terminal(Exception error) => Failures >= 5 && !(error is UnauthorizedAccessException) && !(error is OperationCanceledException) &&
+            (!(error is IOException) || error.GetType().Name == "AnalysisJobException");
     }
 }

@@ -27,6 +27,21 @@ internal sealed class EpisodeWorkManifest
     [DataMember(Order = 17)] public string ReportHash { get; set; } = "";
     [DataMember(Order = 18)] public bool IsFailed { get; set; }
     [DataMember(Order = 19, EmitDefaultValue = false)] public string GeometryHash { get; set; } = "";
+    /// <summary>Attempt deadlines across application starts; never makes the episode terminal.</summary>
+    [DataMember(Order = 20, EmitDefaultValue = false)] public int TimeoutCount { get; set; }
+    /// <summary>Set only when the report was built by an engine other than <see cref="Engine"/>.</summary>
+    [DataMember(Order = 21, EmitDefaultValue = false)] public string ReportEngine { get; set; } = "";
+
+    /// <summary>
+    /// Deadlines this episode is known to have exceeded. Manifests written before
+    /// <see cref="TimeoutCount"/> existed kept only the total failure count and the
+    /// last failure, which cannot tell earlier storage failures from deadlines.
+    /// Their history counts as at most one deadline, so a legacy episode spends one
+    /// ordinary budget before a restart restricts it.
+    /// </summary>
+    internal int KnownTimeouts => TimeoutCount != 0 ? TimeoutCount :
+        FailureCount > 0 && ((LastFailure ?? "").StartsWith(nameof(OperationCanceledException) + ":", StringComparison.Ordinal) ||
+        (LastFailure ?? "").StartsWith(nameof(System.Threading.Tasks.TaskCanceledException) + ":", StringComparison.Ordinal)) ? 1 : 0;
 
     public void CopyFrom(EpisodeWorkManifest value)
     {
@@ -36,6 +51,6 @@ internal sealed class EpisodeWorkManifest
         ArchivePath = value.ArchivePath; ArchiveHash = value.ArchiveHash; ArchiveSkipReason = value.ArchiveSkipReason;
         LastFailure = value.LastFailure; FailureCount = value.FailureCount; FacilityHash = value.FacilityHash; ReportHash = value.ReportHash;
         IsFailed = value.IsFailed;
-        GeometryHash = value.GeometryHash;
+        GeometryHash = value.GeometryHash; TimeoutCount = value.TimeoutCount; ReportEngine = value.ReportEngine;
     }
 }
