@@ -149,6 +149,55 @@ internal static class RetainedAnalysisRegressionTests
         finally { await generation.StopAsync(TimeSpan.FromSeconds(10)); if (completed) Directory.Delete(root, true); }
     }).GetAwaiter().GetResult();
 
+    /// <summary>
+    /// Four analysis deadlines, then a committed analysis that waits for final
+    /// facilities: the report's first deadline is the fifth of this session.
+    /// </summary>
+    public static void PartialProgressKeepsTheDeadlineBudget() => Task.Run(async () =>
+    {
+        var root = Path.Combine(Path.GetTempPath(), "analysis-progress-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        var engines = Path.Combine(root, "engines"); var scratch = Path.Combine(root, "scratch");
+        var engine = ProcessingEngineLease.Capture(engines, AppDomain.CurrentDomain.BaseDirectory);
+        var store = new EpisodeTransactionStore(Path.Combine(root, "episodes"), engine.Identity);
+        var repository = new LandingRepository(Path.Combine(root, "history")); var gate = new object();
+        var archives = new BugReportRepository(Path.Combine(root, "archives"));
+        var outbox = new DurableOutbox(Path.Combine(root, "outbox"), archives.RootPath);
+        var clock = new RuntimeClockEpoch(Guid.NewGuid(), Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+        var hang = 1;
+        var executor = new RetainedAnalysisExecutor(engines, scratch, store, Guid.NewGuid(), clock, _ => Volatile.Read(ref hang) == 1 ? "hang" : null);
+        var owner = new EpisodeRuntimeOwner(store, new EpisodeWorkCoordinator(store, null, repository, gate, executor), archives, outbox, _ => { }, TimeSpan.FromSeconds(4));
+        var episode = new LandingEpisodeEventArgs(1, new[] { new TelemetrySample { SimulationTimeSeconds = 1, MotionSimulation = true } },
+            "fixture", "Progress aircraft", "T", "M", Array.Empty<AirportFacility>(), Array.Empty<string>(), isDiagnosticOnly: true, persistentId: Guid.NewGuid());
+        store.CommitInputs(episode, DateTime.UtcNow, Array.Empty<AirportFacility>(), false, 0);
+        var failures = 0; var suspended = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.Failed += (id, message) =>
+        {
+            if (id != episode.PersistentId) return;
+            var n = Interlocked.Increment(ref failures);
+            if (n == 4) Volatile.Write(ref hang, 0);
+            if (message.Contains("inputs retained")) suspended.TrySetResult(n);
+        };
+        using var generation = new ManagedComponentGeneration(1, owner.RunAsync);
+        var completed = false;
+        try
+        {
+            await generation.StartAsync(CancellationToken.None);
+            var wait = Stopwatch.StartNew();
+            while (store.Read(episode.PersistentId).Stage < EpisodeWorkStage.HistorySaved)
+            { if (wait.Elapsed > TimeSpan.FromSeconds(90)) throw new TimeoutException("The analysis did not commit after its deadlines."); await Task.Delay(50); }
+            // Let the attempt that waits for facilities return.
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            Check(failures == 4, "The fixture did not spend exactly four analysis deadlines.");
+            Volatile.Write(ref hang, 1);
+            store.CommitFacilities(new RuntimeFinalFacilities(episode.PersistentId, episode.InitialFacilities, null)); owner.Wake();
+            if (await Task.WhenAny(suspended.Task, Task.Delay(TimeSpan.FromSeconds(60))) != suspended.Task)
+                throw new TimeoutException("The report deadline did not suspend the episode.");
+            Check(suspended.Task.Result == 5, "Partial progress replenished this session's deadline budget.");
+            completed = true;
+        }
+        finally { await generation.StopAsync(TimeSpan.FromSeconds(10)); if (completed) Directory.Delete(root, true); }
+    }).GetAwaiter().GetResult();
+
     public static void ExhaustedRetainedReportUsesCurrentEngine() => Task.Run(async () =>
     {
         var root = Path.Combine(Path.GetTempPath(), "ra-substitute-" + Guid.NewGuid().ToString("N").Substring(0, 8));

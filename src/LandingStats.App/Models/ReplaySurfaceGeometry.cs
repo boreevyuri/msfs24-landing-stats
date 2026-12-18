@@ -47,12 +47,14 @@ internal sealed class ReplaySurfaceGeometry
                 // cancels the centred difference down to position noise; a
                 // difference under half an anchor step is no direction.
                 // Consecutive anchors are spaced, so a one-sided step is a real
-                // direction there. Heading is only for coincident observations.
+                // direction there. A run too short for any longer baseline still
+                // has its own step; heading is only for coincident observations.
                 var side = Side(i - 1, i + 1);
                 if (side.LengthSquared < DirectionNoiseSquared && i > 0) side = Side(i - 1, i);
                 if (side.LengthSquared < DirectionNoiseSquared && i + 1 < sides.Length) side = Side(i, i + 1);
                 for (var reach = 2; side.LengthSquared < DirectionNoiseSquared && reach <= MaximumDirectionReach; reach++) side = Side(i - reach, i + reach);
-                if (side.LengthSquared < DirectionNoiseSquared)
+                if (side.LengthSquared < DirectionNoiseSquared) side = i > 0 ? Side(i - 1, i) : Side(i, i + 1);
+                if (side.LengthSquared < 1e-12)
                 {
                     var heading = frame.Sample.HeadingTrueDegrees!.Value * Math.PI / 180;
                     side = new Vector3D(Math.Cos(heading), 0, Math.Sin(heading));

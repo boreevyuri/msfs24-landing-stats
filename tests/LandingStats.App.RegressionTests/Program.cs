@@ -127,6 +127,7 @@ internal static class Program
         Run("followup repeated analysis timeouts suspend recoverable work", RetainedAnalysisRegressionTests.RepeatedTimeoutsSuspendRecoverableEpisode);
         Run("followup exhausted retained report is built by the running engine", RetainedAnalysisRegressionTests.ExhaustedRetainedReportUsesCurrentEngine);
         Run("followup worker failures between deadlines are not terminal strikes", RetainedAnalysisRegressionTests.DeadlinesAreCountedApartFromFailures);
+        Run("followup partial progress keeps the analysis deadline budget", RetainedAnalysisRegressionTests.PartialProgressKeepsTheDeadlineBudget);
         Run("followup simultaneous contact preserves reconstructed closure", ContactPointGeometryRegressionTests.SimultaneousContactAndNumericRevisions);
         Run("followup nonfinite source clocks preserve live episode", CoordinatorOwnershipRegressionTests.NonfiniteClockCannotRetireLiveEpisode);
         Run("external applications survive retirement while worker descendants remain owned", ExternalApplicationRegressionTests.RunAll);

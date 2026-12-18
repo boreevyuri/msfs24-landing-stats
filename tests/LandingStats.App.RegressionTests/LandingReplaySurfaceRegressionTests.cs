@@ -162,7 +162,7 @@ internal static class LandingReplaySurfaceRegressionTests
 
         // A sub-threshold drift and a back-and-forth shuttle both follow their
         // eastbound/westbound displacement, never a heading across it.
-        foreach (var stations in new[] { new[] { 0d, .4 }, Enumerable.Range(0, 40).Select(i => i % 2 * .6).ToArray() })
+        foreach (var stations in new[] { new[] { 0d, .4 }, new[] { 0d, .1 }, Enumerable.Range(0, 40).Select(i => i % 2 * .6).ToArray() })
         {
             var sideways = Record(90, stations, 0);
             foreach (var point in sideways.Series) point.HeadingTrueDegrees = 45;

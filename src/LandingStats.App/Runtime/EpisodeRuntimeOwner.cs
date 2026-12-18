@@ -101,7 +101,9 @@ internal sealed class EpisodeRuntimeOwner
                             // storage failure before this episode leaves the scan.
                             Recovered?.Invoke(id);
                         }
-                        _retry.Remove(id); owner.Progress(true);
+                        // Partial progress ends the backoff, not this session's deadline budget.
+                        if (previous?.Timeouts > 0) _retry[id] = Retry.Progressed(previous); else _retry.Remove(id);
+                        owner.Progress(true);
                     }
                     catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is InvalidDataException ||
                         error is SerializationException || error is ArgumentException || error is InvalidOperationException ||
@@ -196,6 +198,8 @@ internal sealed class EpisodeRuntimeOwner
             return new Retry(count, (previous?.Timeouts ?? 0) + (timedOut ? 1 : 0), Math.Min(20, (previous?.Failures ?? 0) + (timedOut ? 0 : 1)),
                 now + (long)(Math.Min(30, Math.Pow(2, count - 1)) * Stopwatch.Frequency));
         }
+
+        internal static Retry Progressed(Retry previous) => new Retry(0, previous.Timeouts, 0, 0);
 
         internal bool Terminal(Exception error) => Failures >= 5 && !(error is UnauthorizedAccessException) && !(error is OperationCanceledException) &&
             (!(error is IOException) || error.GetType().Name == "AnalysisJobException");
