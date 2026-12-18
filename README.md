@@ -61,6 +61,9 @@ data handling.
   moving with recorded position and attitude, and runway geometry from MSFS when
   it can be identified confidently. Orbit/zoom the camera, play the landing, or
   scrub time. Older files without recorded coordinates retain their charts.
+- Runway distance view of new landings on an identified runway: touchdown
+  position against the threshold, aiming point, target zone and touchdown zone,
+  with a runway plan, approach profile, threshold crossing height and remaining runway.
 - Height-above-ground charts in landing details and 3D playback; a 3D wind compass
   with cardinal directions, downwind arrow and direction/speed.
 - Flight-control inputs and surfaces, engine N1 or actual RPM, thrust commands,

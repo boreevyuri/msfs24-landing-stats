@@ -1296,6 +1296,12 @@ and [FAA AC 150/5340-1M, Change 1](https://www.faa.gov/documentLibrary/media/Adv
 The runway-axis indicator is the horizontal distance from the recorded aircraft
 reference point to the real facility centreline (extended along the approach), in
 metres. Left/right follows the selected runway end, not the camera or crabbed nose.
+The facility heading is true at the runway centre; it is carried into the
+contact-centred scene across the meridian convergence, so the axis, the rendered
+runway and its markings stay on the facility centreline along the whole runway
+instead of being rotated by about Δlongitude·sin(latitude). Each recorded aircraft
+heading, true at its own position, is carried into the same scene north, so the
+rendered attitude and the runway-relative yaw compare like with like.
 If an old record lacks the end name, unambiguous continuous approach motion may
 resolve its direction. Without valid land-runway geometry/direction the distance
 is unavailable; the flight trail is never substituted for a runway axis.

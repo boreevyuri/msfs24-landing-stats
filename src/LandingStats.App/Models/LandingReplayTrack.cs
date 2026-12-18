@@ -27,10 +27,16 @@ public sealed class LandingReplayTrack
         _longitude = origin.LongitudeDegrees!.Value * Math.PI / 180;
         _groundFeet = origin.GroundAltitudeFeet!.Value;
         _origin = EarthPosition(_latitude, _longitude);
-        _frames = points.Select(p => new LandingReplayFrame(p,
-            ProjectGeo(p.LatitudeDegrees!.Value, p.LongitudeDegrees!.Value, p.PlaneAltitudeFeet!.Value),
-            ProjectGeo(p.LatitudeDegrees!.Value, p.LongitudeDegrees!.Value, p.GroundAltitudeFeet!.Value),
-            Orientation(p.HeadingTrueDegrees!.Value, p.PitchDegrees, p.BankDegrees))).ToArray();
+        _frames = points.Select(p =>
+        {
+            // Headings are true at each aircraft position; the scene (and the
+            // runway axis laid into it) uses the origin's north.
+            var heading = SceneHeadingDegrees(p.LatitudeDegrees!.Value, p.LongitudeDegrees!.Value, p.HeadingTrueDegrees!.Value);
+            return new LandingReplayFrame(p,
+                ProjectGeo(p.LatitudeDegrees!.Value, p.LongitudeDegrees!.Value, p.PlaneAltitudeFeet!.Value),
+                ProjectGeo(p.LatitudeDegrees!.Value, p.LongitudeDegrees!.Value, p.GroundAltitudeFeet!.Value),
+                Orientation(heading, p.PitchDegrees, p.BankDegrees), heading);
+        }).ToArray();
     }
 
     public IReadOnlyList<LandingReplayFrame> Frames => _frames;
@@ -117,6 +123,34 @@ public sealed class LandingReplayTrack
             Math.Sin(elevation) * distance, -Math.Cos(angle) * Math.Cos(elevation) * distance);
     }
 
+    /// <summary>
+    /// Horizontal unit direction, in this scene, of a true heading measured at a
+    /// geographic point. True north converges between that point and the scene
+    /// origin, so a heading laid off with the origin's north is rotated by about
+    /// Δlongitude·sin(latitude): kilometres from the origin that skews a line by
+    /// decimetres.
+    /// </summary>
+    public Vector3D ProjectGeoDirection(double latitudeDegrees, double longitudeDegrees, double headingTrueDegrees)
+    {
+        var latitude = latitudeDegrees * Math.PI / 180; var longitude = longitudeDegrees * Math.PI / 180;
+        var heading = headingTrueDegrees * Math.PI / 180;
+        var east = new Vector3D(-Math.Sin(longitude), Math.Cos(longitude), 0);
+        var north = new Vector3D(-Math.Sin(latitude) * Math.Cos(longitude), -Math.Sin(latitude) * Math.Sin(longitude), Math.Cos(latitude));
+        var direction = east * Math.Sin(heading) + north * Math.Cos(heading);
+        var sceneEast = -Math.Sin(_longitude) * direction.X + Math.Cos(_longitude) * direction.Y;
+        var sceneNorth = -Math.Sin(_latitude) * Math.Cos(_longitude) * direction.X -
+                         Math.Sin(_latitude) * Math.Sin(_longitude) * direction.Y + Math.Cos(_latitude) * direction.Z;
+        var result = new Vector3D(sceneEast, 0, -sceneNorth); result.Normalize();
+        return result;
+    }
+
+    /// <summary>A true heading measured at a geographic point, expressed against this scene's north.</summary>
+    public double SceneHeadingDegrees(double latitudeDegrees, double longitudeDegrees, double headingTrueDegrees)
+    {
+        var direction = ProjectGeoDirection(latitudeDegrees, longitudeDegrees, headingTrueDegrees);
+        return (Math.Atan2(direction.X, -direction.Z) * 180 / Math.PI + 360) % 360;
+    }
+
     private static Vector3D EarthPosition(double latitude, double longitude)
     {
         const double radius = 6378137;
@@ -133,13 +167,17 @@ public sealed class LandingReplayTrack
 
 public sealed class LandingReplayFrame
 {
-    internal LandingReplayFrame(LandingSeriesPoint sample, Point3D position, Point3D ground, Quaternion orientation)
-    { Sample = sample; Position = position; Ground = ground; Orientation = orientation; }
+    internal LandingReplayFrame(LandingSeriesPoint sample, Point3D position, Point3D ground, Quaternion orientation, double headingDegrees)
+    { Sample = sample; Position = position; Ground = ground; Orientation = orientation; HeadingDegrees = headingDegrees; }
     public LandingSeriesPoint Sample { get; }
     public double TimeSeconds => Sample.TimeSeconds;
     public Point3D Position { get; }
     public Point3D Ground { get; }
     public Quaternion Orientation { get; }
+    /// <summary>The recorded true heading expressed against the scene's north, as rendered.</summary>
+    public double HeadingDegrees { get; }
+    /// <summary>Rotation from true north at this position to the scene's north.</summary>
+    internal double NorthOffsetDegrees => HeadingDegrees - Sample.HeadingTrueDegrees!.Value;
 }
 
 public readonly struct LandingReplayPose
@@ -153,17 +191,18 @@ public readonly struct LandingReplayPose
         Position = a.Position + (b.Position - a.Position) * fraction;
         Ground = a.Ground + (b.Ground - a.Ground) * fraction;
         Orientation = Quaternion.Slerp(a.Orientation, b.Orientation, fraction, true);
-        var difference = (b.Sample.HeadingTrueDegrees!.Value - a.Sample.HeadingTrueDegrees!.Value + 540) % 360 - 180;
-        HeadingDegrees = (a.Sample.HeadingTrueDegrees.Value + fraction * difference + 360) % 360;
+        var difference = (b.HeadingDegrees - a.HeadingDegrees + 540) % 360 - 180;
+        HeadingDegrees = (a.HeadingDegrees + fraction * difference + 360) % 360;
     }
     public Point3D Position { get; }
     public Point3D Ground { get; }
     public Quaternion Orientation { get; }
     public double TimeSeconds { get; }
     public double HeadingDegrees { get; }
-    public double Value(Func<LandingSeriesPoint, double> selector)
+    public double Value(Func<LandingSeriesPoint, double> selector) => Interpolate(selector(_a.Sample), selector(_b.Sample));
+    internal double FrameValue(Func<LandingReplayFrame, double> selector) => Interpolate(selector(_a), selector(_b));
+    private double Interpolate(double a, double b)
     {
-        var a = selector(_a.Sample); var b = selector(_b.Sample);
         return LandingReplayTrack.Finite(a) && LandingReplayTrack.Finite(b) ? a + (b - a) * _fraction : double.NaN;
     }
 }

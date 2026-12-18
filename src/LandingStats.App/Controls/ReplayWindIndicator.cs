@@ -25,6 +25,9 @@ internal sealed class ReplayWindIndicator
     private static readonly Typeface Typeface = new Typeface("Cascadia Mono, Consolas");
     private static readonly Func<LandingSeriesPoint, double> WindEast = point => WindComponent(point, true);
     private static readonly Func<LandingSeriesPoint, double> WindNorth = point => WindComponent(point, false);
+    // The arrow shares the aircraft's scene north; the label keeps the recorded true direction.
+    private static readonly Func<LandingReplayFrame, double> SceneWindEast = frame => WindComponent(frame.Sample, true, frame.NorthOffsetDegrees);
+    private static readonly Func<LandingReplayFrame, double> SceneWindNorth = frame => WindComponent(frame.Sample, false, frame.NorthOffsetDegrees);
     internal Model3DGroup Model { get; } = new Model3DGroup();
     internal Point3D Anchor { get; }
 
@@ -56,6 +59,14 @@ internal sealed class ReplayWindIndicator
         RefreshLocalization();
     }
 
+    /// <summary>
+    /// Whether a scene-frame landing heading follows the facility's primary
+    /// direction. Both are compared in scene north: near a pole the meridian
+    /// convergence between the runway centre and the contact can exceed 90°.
+    /// </summary>
+    internal static bool LandsTowardPrimary(LandingReplayTrack track, RunwayFacility runway, double sceneHeading) =>
+        Math.Cos((sceneHeading - track.SceneHeadingDegrees(runway.LatitudeDegrees, runway.LongitudeDegrees, runway.HeadingTrueDegrees)) * Math.PI / 180) >= 0;
+
     internal static ReplayWindIndicator? Create(LandingRecord record, LandingReplayTrack track, LandingReplaySurface surface, double? landingHeading)
     {
         var runway = record.RunwayGeometry; var profile = surface.Geometry.Profile;
@@ -64,7 +75,7 @@ internal sealed class ReplayWindIndicator
             landingHeading.HasValue && LandingReplayTrack.Finite(landingHeading.Value))
         {
             heading = landingHeading.Value;
-            var primary = Math.Cos((heading - runway.HeadingTrueDegrees) * Math.PI / 180) >= 0;
+            var primary = LandsTowardPrimary(track, runway, heading);
             var sign = primary ? 1d : -1d;
             var threshold = primary ? runway.PrimaryThresholdOffsetMeters : runway.SecondaryThresholdOffsetMeters;
             // Align to the rendered piano, whose ILS/PAPI-derived location can differ from facility offsets.
@@ -114,7 +125,8 @@ internal sealed class ReplayWindIndicator
         if (_arrowVisibility.ScaleX != scale) _arrowVisibility.ScaleX = _arrowVisibility.ScaleY = _arrowVisibility.ScaleZ = scale;
         if (showArrow)
         {
-            var rotation = -(direction + 180) % 360;
+            var sceneDirection = (Math.Atan2(pose!.Value.FrameValue(SceneWindEast), pose.Value.FrameValue(SceneWindNorth)) * 180 / Math.PI + 360) % 360;
+            var rotation = -(sceneDirection + 180) % 360;
             if (_arrowRotation.Angle != rotation) _arrowRotation.Angle = rotation;
         }
         var heading = (int)Math.Round(direction, MidpointRounding.AwayFromZero) % 360;
@@ -123,13 +135,13 @@ internal sealed class ReplayWindIndicator
         if (_labelText != label) { _labelText = label; UpdateLabel(); }
     }
 
-    private static double WindComponent(LandingSeriesPoint point, bool east)
+    private static double WindComponent(LandingSeriesPoint point, bool east, double northOffsetDegrees = 0)
     {
         var speed = point.WindSpeedKnots; var direction = point.WindDirectionDegrees;
         if (!LandingReplayTrack.Finite(speed) || speed < 0) return double.NaN;
         if (speed == 0) return 0;
         if (!LandingReplayTrack.Finite(direction) || direction < 0 || direction > 360) return double.NaN;
-        var radians = direction * Math.PI / 180;
+        var radians = (direction + northOffsetDegrees) * Math.PI / 180;
         // Interpolate measured wind vectors, so 359 -> 001 stays north and opposing winds can become calm.
         return speed * (east ? Math.Sin(radians) : Math.Cos(radians));
     }

@@ -7,6 +7,13 @@ All notable changes to MSFS Landing Stats are documented in this file.
 ### Fixed
 
 - Landings recorded while the aircraft barely moved, such as a hovering helicopter, could keep one CPU core busy for a long time after every start because their report never finished. These reports now complete in seconds, landings already stuck in earlier versions complete after at most one more start, and an episode that repeatedly exceeds its analysis deadline gets only one attempt on later starts.
+### Added
+
+- Distance tab: touchdown position against the threshold, aiming point, target zone and touchdown zone, with a runway plan, approach profile, threshold crossing height and remaining runway.
+
+### Fixed
+
+- The 3D replay runway axis was slightly rotated away from the real centreline, more at higher latitudes and on east–west runways, shifting the runway-axis distance by up to about half a metre at the far end of a long runway. The axis, rendered runway and markings now follow the facility centreline, and the aircraft heading and runway-relative yaw use the same reference.
 
 ## [1.0.2] - 2026-12-17
 

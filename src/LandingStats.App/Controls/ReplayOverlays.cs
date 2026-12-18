@@ -100,7 +100,7 @@ internal sealed class ReplayMetricsOverlay : ReplayOverlayElement
         {
             _paths[i] = null;
             if (track == null) continue;
-            var values = track.Frames.Select(f => Value(i, f.Sample)).Where(LandingReplayTrack.Finite).ToArray();
+            var values = track.Frames.Select(f => Value(i, f)).Where(LandingReplayTrack.Finite).ToArray();
             if (values.Length == 0) continue;
             var baseline = i == 5 ? 1d : 0d;
             var min = i == 3 ? values.Min() : Math.Min(baseline, values.Min());
@@ -113,7 +113,7 @@ internal sealed class ReplayMetricsOverlay : ReplayOverlayElement
                 var connected = false; var lastTime = double.NegativeInfinity; var lastValue = double.NaN;
                 foreach (var frame in track.Frames)
                 {
-                    var value = Value(i, frame.Sample);
+                    var value = Value(i, frame);
                     if (!LandingReplayTrack.Finite(value)) { connected = false; continue; }
                     var point = ChartPoint(i, frame.TimeSeconds, value);
                     if (!connected || frame.TimeSeconds - lastTime > LandingReplayTrack.MaximumInterpolationGapSeconds ||
@@ -131,7 +131,9 @@ internal sealed class ReplayMetricsOverlay : ReplayOverlayElement
     internal void Update(double time, LandingReplayPose? pose) { _time = time; _pose = pose; InvalidateVisual(); }
     private double Yaw(double heading) => _runwayHeading.HasValue && LandingReplayTrack.Finite(heading)
         ? (heading - _runwayHeading.Value + 540) % 360 - 180 : double.NaN;
-    private double Value(int i, LandingSeriesPoint point) => i == 2 ? Yaw(_values[i](point)) : _values[i](point);
+    // Runway-relative yaw compares two scene-frame headings: the rendered
+    // aircraft against the runway axis laid off from the facility centre.
+    private double Value(int i, LandingReplayFrame frame) => i == 2 ? Yaw(frame.HeadingDegrees) : _values[i](frame.Sample);
     internal static Rect Card(int i) => i == HeightAboveGroundIndex
         ? new Rect(0, 3 * 76, 340, 68) : new Rect(i / 3 * 176, i % 3 * 76, 164, 68);
     private static Rect Plot(int i) { var r = Card(i); return new Rect(r.X + 10, r.Y + 29, r.Width - 20, 29); }
