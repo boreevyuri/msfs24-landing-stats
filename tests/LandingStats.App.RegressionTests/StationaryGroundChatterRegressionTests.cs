@@ -439,6 +439,13 @@ internal static class StationaryGroundChatterRegressionTests
         var turn = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
         for (var i = 0; i < turn.Length; i++) turn[i].HeadingTrueDegrees = Math.Max(0, Math.Min(8, (turn[i].SimulationTimeSeconds - 2) * 16));
         Check(ChatterReturns(turn) == 0, "A fast turn on the ground kept the rest.");
+        // Observations every 0.6 s turning 3.5 degrees/s never leave the band
+        // within one window, although every second one is 1.2 s from the first.
+        var sparse = Enumerable.Range(0, 10).Select(i => Frame(i * .6, true, 0, .3)).Concat(new[] { Frame(5.5, false, .02, .3), Frame(5.6, true, 0, .3) }).ToArray();
+        foreach (var sample in sparse) sample.HeadingTrueDegrees = 10 + sample.SimulationTimeSeconds * 3.5;
+        Check(ChatterReturns(sparse) == 1, "Sparse observations compared the rest with a reference older than its window.");
+        // The rise limit is inclusive despite binary rounding of the altitudes.
+        Check(ChatterReturns(Parked(0, 4).Concat(Chatter(4, 2, .1))) == 1, "A rise of exactly the limit was not chatter.");
         // Missing attitude is missing evidence.
         var unknown = Parked(0, 4).Concat(Chatter(4, 2, .02)).ToArray();
         unknown.First(s => !s.OnGround).HeadingTrueDegrees = double.NaN;

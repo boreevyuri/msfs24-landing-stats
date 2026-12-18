@@ -38,6 +38,9 @@ internal sealed class TelemetryStationaryGroundChatter
     /// </summary>
     internal const double RestWindowSeconds = 1;
 
+    // Differences of recorded altitudes carry binary rounding around the limit.
+    private const double RoundingFeet = 1e-9;
+
     private State _state = State.Empty;
     // A same-instant numeric revision replaces the previous delivery, as offline
     // deduplication keeps only the last one: the state before that delivery and
@@ -88,6 +91,13 @@ internal sealed class TelemetryStationaryGroundChatter
         var stationary = AnalysisNumericPolicy.IsFinite(time) && pose.Finite && channels &&
             AnalysisNumericPolicy.IsFinite(sample.GroundSpeedKnots) && Math.Abs(sample.GroundSpeedKnots) <= MaximumGroundSpeedKnots;
         var resting = AnalysisNumericPolicy.IsFinite(s.RestStart);
+        // Sparse observations can outlive the anchor before one refreshes it;
+        // the last grounded pose, itself inside the band, is the newer reference.
+        if (resting && time - s.AnchorTime > RestWindowSeconds)
+        {
+            s.AnchorTime = s.GroundTime;
+            s.Rest = s.Ground;
+        }
         var chatter = false;
         if (sample.OnGround)
         {
@@ -212,7 +222,8 @@ internal sealed class TelemetryStationaryGroundChatter
     }
 
     private static bool Settled(State s, Pose pose) =>
-        pose.Height - s.Ground.Height <= MaximumRiseFeet && pose.Agl - s.Ground.Agl <= MaximumRiseFeet && s.Rest.Within(pose);
+        pose.Height - s.Ground.Height <= MaximumRiseFeet + RoundingFeet &&
+        pose.Agl - s.Ground.Agl <= MaximumRiseFeet + RoundingFeet && s.Rest.Within(pose);
 
     private static bool ReadBoolean(BinaryReader reader)
     {
