@@ -56,6 +56,14 @@ internal sealed class ReplayWindIndicator
         RefreshLocalization();
     }
 
+    /// <summary>
+    /// Whether a scene-frame landing heading follows the facility's primary
+    /// direction. Both are compared in scene north: near a pole the meridian
+    /// convergence between the runway centre and the contact can exceed 90°.
+    /// </summary>
+    internal static bool LandsTowardPrimary(LandingReplayTrack track, RunwayFacility runway, double sceneHeading) =>
+        Math.Cos((sceneHeading - track.SceneHeadingDegrees(runway.LatitudeDegrees, runway.LongitudeDegrees, runway.HeadingTrueDegrees)) * Math.PI / 180) >= 0;
+
     internal static ReplayWindIndicator? Create(LandingRecord record, LandingReplayTrack track, LandingReplaySurface surface, double? landingHeading)
     {
         var runway = record.RunwayGeometry; var profile = surface.Geometry.Profile;
@@ -64,7 +72,7 @@ internal sealed class ReplayWindIndicator
             landingHeading.HasValue && LandingReplayTrack.Finite(landingHeading.Value))
         {
             heading = landingHeading.Value;
-            var primary = Math.Cos((heading - runway.HeadingTrueDegrees) * Math.PI / 180) >= 0;
+            var primary = LandsTowardPrimary(track, runway, heading);
             var sign = primary ? 1d : -1d;
             var threshold = primary ? runway.PrimaryThresholdOffsetMeters : runway.SecondaryThresholdOffsetMeters;
             // Align to the rendered piano, whose ILS/PAPI-derived location can differ from facility offsets.

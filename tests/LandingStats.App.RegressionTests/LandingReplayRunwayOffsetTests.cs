@@ -77,6 +77,14 @@ internal static class LandingReplayRunwayOffsetTests
                 Near((frame.HeadingDegrees - alignedOffset!.HeadingTrueDegrees + 540) % 360 - 180, 0, .003,
                     $"An aligned aircraft {frame.TimeSeconds} s along the centreline at {latitude}° on {heading}° shows no runway-relative yaw.");
         }
+
+        // A contact beyond the pole from the runway centre: the selected end and
+        // the wind indicator's threshold still agree in the scene frame.
+        var polar = GeoRecord(89.995, 0, 1500, 0, localHeadings: true);
+        Require(LandingReplayTrack.TryCreate(polar, out var polarTrack), "Polar track.");
+        Require(LandingReplayRunwayOffset.TryCreate(polar, polarTrack!, out var polarOffset), "Polar runway.");
+        Require(LandingStats.App.Controls.ReplayWindIndicator.LandsTowardPrimary(polarTrack!, polar.RunwayGeometry!, polarOffset!.HeadingTrueDegrees),
+            "A primary-end landing beyond the pole placed the wind indicator at the secondary threshold.");
     }
 
     /// <summary>
