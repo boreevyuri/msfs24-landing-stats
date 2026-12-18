@@ -9,15 +9,23 @@ public sealed class TelemetryContactContinuity
     private bool _airborne;
     private readonly TelemetryGroundDeparture _groundDeparture = new TelemetryGroundDeparture();
     private readonly TelemetryPauseContinuity _pauseContinuity = new TelemetryPauseContinuity();
+    private readonly TelemetryStationaryGroundChatter _groundChatter = new TelemetryStationaryGroundChatter();
     private bool _requiresReleasedInterval;
     private ReplaySourceEvidence? _blockedSource;
     private ReplaySourceEvidence? _releasedAirSource;
     private double _releasedAirTime = double.NaN;
     private long _releasedAirSegment;
+    // The last delivery was a ground return rejected as chatter. Its airborne
+    // witness stands until a same-instant revision of that return is decided.
+    private bool _chatterReturn;
+    private const string ChatterCode = "stationary_ground_chatter_rejected";
+    private const string ChatterReason = "The ground flag dropped while the aircraft stood still and never rose measurably above its grounded height; this is not a departure, so its return is not a landing contact.";
 
     public string RejectionCode { get; private set; } = "physics_discontinuity_rejected";
     public string RejectionReason { get; private set; } = "Ground transition has no airborne evidence in the current active-physics segment.";
     internal bool GroundMeasurementBlocked { get; private set; }
+    /// <summary>The last observed sample ended stationary ground-flag chatter rather than a flight.</summary>
+    public bool RejectedStationaryChatter { get; private set; }
 
     /// <summary>Ground displacement or pose replacement invalidates the previous rollout.</summary>
     public bool RolloutInterrupted => GroundMeasurementBlocked || _pauseContinuity.StartsNewMotion;
@@ -25,8 +33,11 @@ public sealed class TelemetryContactContinuity
     public bool Observe(TelemetrySample sample)
     {
         GroundMeasurementBlocked = false;
+        RejectedStationaryChatter = false;
         RejectionCode = "physics_discontinuity_rejected";
         RejectionReason = "Ground transition has no airborne evidence in the current active-physics segment.";
+        var revisedChatterReturn = _chatterReturn && _groundChatter.IsRevisionOfLast(sample);
+        _chatterReturn = false;
         _pauseContinuity.Observe(sample);
         if (_pauseContinuity.StartsNewMotion)
         {
@@ -67,11 +78,20 @@ public sealed class TelemetryContactContinuity
                 Reset();
                 return false;
             }
+            // Released physics is real motion: it can establish rest for the
+            // stationary-chatter rule before the first airborne interval.
+            var releasedChatter = _groundChatter.Observe(sample);
             if (sample.OnGround)
             {
+                if (releasedChatter)
+                {
+                    RejectedStationaryChatter = true;
+                    RejectionCode = ChatterCode;
+                    RejectionReason = ChatterReason;
+                }
                 // Released ground observations cannot establish an airborne
                 // interval, but they do support the next departure's motion.
-                ResetAirborneWitness();
+                ResetAirborneWitness(resetChatter: false);
                 return false;
             }
             // The first released airborne point starts an interval. Its preceding
@@ -97,11 +117,23 @@ public sealed class TelemetryContactContinuity
         if (groundDepartureRejected)
         {
             _airborne = false;
+            // A same-instant revision can still reverse this rejection.
+            _groundChatter.Interrupt(sample);
             RejectionCode = "ground_reposition_contact_rejected";
             RejectionReason = "Ground-origin motion exceeded the displacement or rotation supported by observed velocities and local channel mismatch; settling cannot establish a landing.";
             return false;
         }
+        if (revisedChatterReturn) _airborne = true;
+        var chatter = _groundChatter.Observe(sample);
         var contact = _airborne && sample.MotionSimulation && sample.OnGround;
+        if (contact && chatter)
+        {
+            contact = false;
+            _chatterReturn = true;
+            RejectedStationaryChatter = true;
+            RejectionCode = ChatterCode;
+            RejectionReason = ChatterReason;
+        }
         _airborne = sample.MotionSimulation && !sample.OnGround;
         return contact;
     }
@@ -113,9 +145,11 @@ public sealed class TelemetryContactContinuity
         ResetAirborneWitness();
     }
 
-    private void ResetAirborneWitness()
+    private void ResetAirborneWitness(bool resetChatter = true)
     {
         _airborne = false;
+        _chatterReturn = false;
+        if (resetChatter) _groundChatter.Reset();
         _releasedAirSource = null;
         _releasedAirTime = double.NaN;
         _releasedAirSegment = 0;
@@ -128,6 +162,19 @@ public sealed class TelemetryContactContinuity
         _groundDeparture.RestrictCumulativeHistory(firstRetainedAnalysisTime);
 
     public void WriteGroundCheckpoint(BinaryWriter writer) => _groundDeparture.WriteCheckpoint(writer);
+    public void WriteChatterCheckpoint(BinaryWriter writer)
+    {
+        _groundChatter.WriteCheckpoint(writer);
+        writer.Write(_chatterReturn);
+    }
+
+    public void RestoreChatterCheckpoint(BinaryReader reader, AircraftSourcePolicy policy = default)
+    {
+        _groundChatter.RestoreCheckpoint(reader, policy);
+        var value = reader.ReadByte();
+        if (value > 1 || (value == 1 && _airborne)) throw new InvalidDataException("Invalid stationary-chatter return checkpoint.");
+        _chatterReturn = value == 1;
+    }
     public void WritePauseCheckpoint(BinaryWriter writer) => _pauseContinuity.WriteCheckpoint(writer);
     public void RestorePauseCheckpoint(BinaryReader reader) => _pauseContinuity.RestoreCheckpoint(reader);
     public void WriteGroundRevisionCheckpoint(BinaryWriter writer) => _groundDeparture.WriteRevisionCheckpoint(writer);

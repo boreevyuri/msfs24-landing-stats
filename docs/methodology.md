@@ -112,6 +112,43 @@ finite pose and no slew is compatible with live flight. Partial freezes, SDK
 replay and the independent kinematic replay check still apply. The original
 freeze flags remain in the capture.
 
+Stationary ground-flag chatter is not a contact either. Skids or gear at rest can
+lose their surface contact for a few frames; a recorded idling helicopter produced
+56 such transitions in one minute, each airborne for 17-100 ms, at 0.1-0.5 kt,
+never more than 0.06 ft above its grounded height and at 1.00 G. Such a transition
+is not a contact when all of the following hold:
+
+- The aircraft has rested for at least 3 seconds before the run. Rest means a
+  ground speed of at most 3 kt, and both height channels (`PLANE ALTITUDE` minus
+  `GROUND ALTITUDE`, and `PLANE ALT ABOVE GROUND`) within 0.25 ft and pitch, bank
+  and heading within 4 degrees of a reference taken at most one second earlier.
+  Slow creep therefore continues a rest (the recorded helicopter turned 4 degrees
+  in 15 s), while faster motion, any run that moved or rose, a return that rose,
+  or more than one second without an observation starts a new rest. Chatter runs
+  do not interrupt it. Released physics after a freeze or slew accumulates rest;
+  frozen samples do not.
+- Every airborne sample and the returning ground sample stay at rest, and neither
+  height channel rises more than 0.1 ft (about 3 cm) above the last grounded sample.
+
+Numeric revisions of one instant replace the earlier delivery, as deduplication
+does, also across a recorder checkpoint and for a return or departure rejection
+that a revision reverses. Released physics applies the rule as well, so a
+one-frame chatter run after a freeze is chatter rather than an unverified flight.
+Each rejection is journalled as `stationary_ground_chatter_rejected`; it
+creates no diagnostic capture, does not restart the post-contact window and does
+not end a pending replay or recovery handoff. A capture never copies pre-roll up
+to the latest rejected chatter, so its analysis cannot see that chatter without
+the rest before it; that chatter is no flight evidence for a diagnostic capture,
+and recovery settling before it still counts. A capture that starts airborne, missing speed, height or
+attitude channels (legacy 22-column captures have no altitude or heading), and
+transitions within the first 3 seconds after a touchdown keep the ordinary rule,
+so a bounce or settling right after a landing is still a contact. A rollout
+transition (tens of knots) and a physical bounce (the smallest recorded
+helicopter bounce rose 0.22 ft) remain contacts. The rest and the latest
+rejected chatter are part of the recorder checkpoint, and the rest is not
+trimmed with the pre-roll: a capture can begin at rest only on a chatter frame,
+and that capture is discarded when the chatter returns to the ground.
+
 After an interruption, two distinct airborne observations
 must establish an interval entirely in freshly released physics before a ground
 transition can be accepted. Both endpoints must belong to the same source and
