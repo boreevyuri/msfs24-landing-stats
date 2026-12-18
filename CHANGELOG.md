@@ -6,7 +6,7 @@ All notable changes to MSFS Landing Stats are documented in this file.
 
 ### Fixed
 
-- The 3D replay runway axis was slightly rotated away from the real centreline, more at higher latitudes and on east–west runways, shifting the runway-axis distance by up to about half a metre at the far end of a long runway. The axis, rendered runway and markings now follow the facility centreline.
+- The 3D replay runway axis was slightly rotated away from the real centreline, more at higher latitudes and on east–west runways, shifting the runway-axis distance by up to about half a metre at the far end of a long runway. The axis, rendered runway and markings now follow the facility centreline, and the aircraft heading and runway-relative yaw use the same reference.
 
 ## [1.0.2] - 2026-12-17
 

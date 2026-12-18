@@ -62,6 +62,21 @@ internal static class LandingReplayRunwayOffsetTests
         foreach (var lateral in new[] { 0d, 12d })
             Near(Offset(GeoRecord(latitude, heading, along, lateral)), lateral, .02,
                 $"A point {lateral} m from the centreline, {along} m from the centre at {latitude}° on {heading}°, reads its true offset.");
+
+        // An aircraft tracking the centreline holds the runway's true heading at
+        // its own position, which differs from the centre's by the meridian
+        // convergence. Its rendered heading and runway-relative yaw use the same
+        // scene north as the runway axis: zero yaw at the contact and far from it.
+        foreach (var latitude in new[] { 70d, -60d })
+        foreach (var heading in new[] { 90d, 270d })
+        {
+            var record = GeoRecord(latitude, heading, -1500, 0, localHeadings: true, span: 2500);
+            Require(LandingReplayTrack.TryCreate(record, out var alignedTrack), "Aligned yaw track.");
+            Require(LandingReplayRunwayOffset.TryCreate(record, alignedTrack!, out var alignedOffset), "Aligned yaw runway.");
+            foreach (var frame in alignedTrack!.Frames)
+                Near((frame.HeadingDegrees - alignedOffset!.HeadingTrueDegrees + 540) % 360 - 180, 0, .003,
+                    $"An aligned aircraft {frame.TimeSeconds} s along the centreline at {latitude}° on {heading}° shows no runway-relative yaw.");
+        }
     }
 
     /// <summary>
@@ -71,7 +86,7 @@ internal static class LandingReplayRunwayOffsetTests
     /// tangent frame, returned to geodetic coordinates; dropping the resulting
     /// height moves a point only millimetres sideways over a few kilometres.
     /// </summary>
-    private static LandingRecord GeoRecord(double latitude, double heading, double alongAtContact, double lateral)
+    private static LandingRecord GeoRecord(double latitude, double heading, double alongAtContact, double lateral, bool localHeadings = false, double span = 60)
     {
         const double centerLongitude = 30;
         var record = new LandingRecord { Runway = "primary", RunwayGeometry = new RunwayFacility
@@ -88,11 +103,15 @@ internal static class LandingReplayRunwayOffsetTests
         for (var i = 0; i <= 6; i++)
         {
             var time = -1 + i * .25;
-            var (pointLatitude, pointLongitude) = Geodetic(Add(center, Add(Scale(forward, alongAtContact + time * 60), Scale(right, lateral))));
+            var (pointLatitude, pointLongitude) = Geodetic(Add(center, Add(Scale(forward, alongAtContact + time * span), Scale(right, lateral))));
+            // The axis direction measured against true north at the point itself.
+            var pointEast = (-Math.Sin(pointLongitude), Math.Cos(pointLongitude), 0d);
+            var pointNorth = (-Math.Sin(pointLatitude) * Math.Cos(pointLongitude), -Math.Sin(pointLatitude) * Math.Sin(pointLongitude), Math.Cos(pointLatitude));
+            var localHeading = (Math.Atan2(Dot(forward, pointEast), Dot(forward, pointNorth)) / Radians + 360) % 360;
             record.Series.Add(new LandingSeriesPoint
             {
                 TimeSeconds = time, LatitudeDegrees = pointLatitude / Radians, LongitudeDegrees = pointLongitude / Radians,
-                PlaneAltitudeFeet = 350, GroundAltitudeFeet = 328, HeadingTrueDegrees = heading,
+                PlaneAltitudeFeet = 350, GroundAltitudeFeet = 328, HeadingTrueDegrees = localHeadings ? localHeading : heading,
             });
         }
         return record;
@@ -100,6 +119,7 @@ internal static class LandingReplayRunwayOffsetTests
 
     private const double Radians = Math.PI / 180, SemiMajor = 6378137, EccentricitySquared = 0.0066943799901413165;
     private static (double X, double Y, double Z) Add((double X, double Y, double Z) a, (double X, double Y, double Z) b) => (a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    private static double Dot((double X, double Y, double Z) a, (double X, double Y, double Z) b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
     private static (double X, double Y, double Z) Scale((double X, double Y, double Z) a, double s) => (a.X * s, a.Y * s, a.Z * s);
     private static (double X, double Y, double Z) Ecef(double latitude, double longitude)
     {
