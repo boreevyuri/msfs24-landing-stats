@@ -36,7 +36,7 @@ internal static class PauseRepositionRegressionTests
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) expected.WriteChatterCheckpoint(writer);
         // The continuity's chatter state, then the recorder's last rejected chatter boundary.
-        const int boundary = sizeof(long) + sizeof(long) + sizeof(double);
+        const int boundary = 2 * (sizeof(long) + sizeof(long) + sizeof(double));
         var length = checked((int)stream.Length + boundary);
         Check(BitConverter.ToInt32(checkpoint, 0) == 0x4343454c && checkpoint.Length > length + sizeof(int),
             "Legacy fixture is not a complete ground-chatter coordinator checkpoint.");

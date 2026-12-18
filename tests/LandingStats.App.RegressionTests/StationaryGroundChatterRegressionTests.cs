@@ -36,6 +36,113 @@ internal static class StationaryGroundChatterRegressionTests
         ObservationGapsEndTheRest();
         LegacyCaptureWithoutHeightKeepsTheOrdinaryRule();
         ChatterLeavesARecoveryHandoffPending();
+        RevisedReturnFollowsTheLastDelivery();
+        RevisionContextSurvivesCheckpoints();
+        DepartureRejectionRevisionKeepsTheRest();
+        SingleFrameChatterAfterSourceRelease();
+        RecoveryEvidenceBeforeChatterRemains();
+        ChatterIsNotDiagnosticFlightEvidence();
+    }
+
+    private static void RevisedReturnFollowsTheLastDelivery()
+    {
+        // The return is first delivered at rest, then revised at the same
+        // instant: the last delivery decides, live as offline.
+        foreach (var (first, last, contacts) in new[] { (.3, 4d, 1), (4d, .3, 0) })
+        {
+            var run = Chatter(4, 2, .02).ToArray();
+            var ground = run[run.Length - 1];
+            ground.GroundSpeedKnots = first;
+            var revised = Frame(ground.SimulationTimeSeconds, true, 0, last);
+            var samples = Parked(0, 4).Concat(run).Concat(new[] { revised }).ToArray();
+            var offline = Count(TelemetryDeduplicator.Deduplicate(samples));
+            Check(offline == contacts && (contacts == 0 || Count(samples) == 1),
+                $"A {first} kt return revised to {last} kt lost the contact the last delivery supports.");
+        }
+        // The recorder keeps the run before that contact in the capture.
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        var second = Chatter(8, 2, .02).ToArray();
+        var corrected = Frame(second[second.Length - 1].SimulationTimeSeconds, true, 0, 4);
+        foreach (var sample in Parked(0, 4).Concat(Chatter(4, 2, .02)).Concat(Parked(4.1, 8)).Concat(second).Concat(new[] { corrected }))
+            harness.Feed(sample);
+        foreach (var sample in Parked(8.1, 30)) harness.Feed(sample);
+        harness.Coordinator.Stop();
+        Check(harness.Captures.Count == 1 && harness.Captures[0].Samples[0].SimulationTimeSeconds < 8,
+            "A revised chatter return kept its own capture boundary and dropped the run before the contact.");
+    }
+
+    private static void RevisionContextSurvivesCheckpoints()
+    {
+        var run = Chatter(4, 2, .02).ToArray();
+        var revised = Frame(run[0].SimulationTimeSeconds, false, .01, .3);
+        revised.VelocityWorldYFps = run[0].VelocityWorldYFps;
+        run[0].GroundSpeedKnots = 4;
+        var rule = new TelemetryStationaryGroundChatter();
+        foreach (var sample in Parked(0, 4).Concat(new[] { run[0] })) rule.Observe(sample);
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) rule.WriteCheckpoint(writer);
+        stream.Position = 0;
+        var restored = new TelemetryStationaryGroundChatter();
+        using (var reader = new BinaryReader(stream)) restored.RestoreCheckpoint(reader);
+        Check(new[] { revised }.Concat(run.Skip(1)).Count(sample => restored.Observe(sample)) == 1,
+            "A restored detector decided a same-instant revision on the superseded delivery.");
+    }
+
+    private static void DepartureRejectionRevisionKeepsTheRest()
+    {
+        // An unsupported altitude jump on the first airborne delivery, revised
+        // at the same instant to a chatter-sized rise.
+        var run = Chatter(4, 2, .02).ToArray();
+        var jump = Frame(run[0].SimulationTimeSeconds, false, 60, .3);
+        jump.VelocityWorldYFps = 0;
+        var samples = Parked(0, 4).Concat(new[] { jump }).Concat(run).ToArray();
+        Check(Count(samples) == Count(TelemetryDeduplicator.Deduplicate(samples)),
+            "A revised departure rejection made live detection disagree with deduplicated analysis.");
+    }
+
+    private static void SingleFrameChatterAfterSourceRelease()
+    {
+        var index = 0;
+        TelemetrySample Observed(TelemetrySample sample, int mask)
+        { sample.SourceEvidence = ReplaySourceCoreRegressionTests.Evidence(observed: 1000 + 10 * index, frame: 1100 + 10 * index, mask: mask); index++; return sample; }
+        var samples = Parked(0, 1).Select(sample => Observed(sample, 7))
+            .Concat(Parked(1, 5).Concat(Chatter(5, 1, .02)).Select(sample => Observed(sample, 0))).ToArray();
+        var continuity = new TelemetryContactContinuity();
+        foreach (var sample in samples) continuity.Observe(sample);
+        Check(continuity.RejectedStationaryChatter && continuity.RejectionCode == "stationary_ground_chatter_rejected",
+            "One-frame chatter after a source release was reported as an unverified flight.");
+    }
+
+    private static void RecoveryEvidenceBeforeChatterRemains()
+    {
+        // Settled after recovery, then chatter, then at once a genuine hop.
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        harness.Coordinator.HandleFlowEvent(SimulatorFlowEvent.BACK_ON_TRACK_START);
+        harness.Coordinator.HandleFlowEvent(SimulatorFlowEvent.BACK_ON_TRACK_DONE);
+        foreach (var sample in Parked(0, 4).Concat(Chatter(4, 2, .02))) harness.Feed(sample);
+        for (var i = 1; i <= 14; i++)
+        {
+            var rise = i <= 7 ? i * .15 : (14 - i) * .15;
+            var hop = Frame(4.051 + i * .017, i == 14, rise, .3);
+            hop.VelocityWorldYFps = hop.VerticalSpeedFps = i <= 7 ? 9 : -9;
+            harness.Feed(hop);
+        }
+        foreach (var sample in Parked(4.3, 25)) harness.Feed(sample);
+        harness.Coordinator.Stop();
+        Check(harness.Captures.Any(c => !c.IsDiagnosticOnly),
+            "Trimming the chatter removed the recovery settling evidence before a genuine hop.");
+    }
+
+    private static void ChatterIsNotDiagnosticFlightEvidence()
+    {
+        var harness = new ReplayRecordingRegressionTests.Harness();
+        foreach (var sample in Parked(0, 4).Concat(Chatter(4, 2, .02)).Concat(Parked(4.1, 6))) harness.Feed(sample);
+        var frozen = Frame(6, false, 0, .3);
+        frozen.MotionSimulation = false;
+        harness.Feed(frozen);
+        foreach (var sample in Parked(6.02, 25)) harness.Feed(sample);
+        harness.Coordinator.Stop();
+        Check(harness.Captures.Count == 0, "Rejected chatter qualified a later transition for a diagnostic capture.");
     }
 
     private static void PreRollStartsAfterRejectedChatter()

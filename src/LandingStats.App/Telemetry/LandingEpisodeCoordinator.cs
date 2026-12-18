@@ -164,9 +164,42 @@ internal sealed partial class LandingEpisodeCoordinator
     private double? _lastContactTime;
     // The latest ground return rejected as stationary chatter. Offline analysis
     // of a capture sees only its pre-roll, which can begin inside the rest that
-    // justified the rejection; a capture never copies pre-roll up to it.
-    private long _lastChatterSequence, _lastChatterSegment;
-    private double _lastChatterTime = double.NaN;
+    // justified the rejection; a capture never copies pre-roll up to it. The
+    // previous boundary returns if a same-instant revision makes it a contact.
+    private ChatterBoundary _lastChatter = ChatterBoundary.None, _previousChatter = ChatterBoundary.None;
+
+    private readonly struct ChatterBoundary
+    {
+        internal static readonly ChatterBoundary None = new ChatterBoundary(0, 0, double.NaN);
+        internal readonly long Sequence, Segment;
+        internal readonly double Time;
+        internal ChatterBoundary(long sequence, long segment, double time) { Sequence = sequence; Segment = segment; Time = time; }
+        internal bool Known => !double.IsNaN(Time);
+        internal bool SameInstant(long segment, double time) => Known && Segment == segment &&
+            Math.Abs(Time - time) <= 1e-9; // TelemetryDeduplicator.TimeToleranceSeconds
+        internal bool Matches(TelemetrySample sample, double time) => Known && sample.Sequence == Sequence && sample.FlightSegment == Segment && time == Time;
+        internal void Write(System.IO.BinaryWriter writer) { writer.Write(Sequence); writer.Write(Segment); writer.Write(Time); }
+        internal static ChatterBoundary Read(System.IO.BinaryReader reader)
+        {
+            var value = new ChatterBoundary(reader.ReadInt64(), reader.ReadInt64(), reader.ReadDouble());
+            if (double.IsInfinity(value.Time) || value.Segment < 0 || (!value.Known && (value.Sequence != 0 || value.Segment != 0)))
+                throw new System.IO.InvalidDataException("Invalid stationary-chatter boundary.");
+            return value;
+        }
+    }
+
+    /// <summary>Pre-roll samples up to and including the latest rejected chatter.</summary>
+    private int ChatterPreRollCount()
+    {
+        if (!_lastChatter.Known) return 0;
+        int index = 0, count = 0;
+        foreach (var sample in _preRoll)
+        {
+            index++;
+            if (_lastChatter.Matches(sample, TimeOf(sample))) count = index;
+        }
+        return count;
+    }
     private readonly TelemetryContactContinuity _contactContinuity = new TelemetryContactContinuity();
     private readonly LandingRolloutContinuity _rollout = new LandingRolloutContinuity();
     private readonly List<RecordedLandingContact> _recordedContacts = new List<RecordedLandingContact>();
@@ -329,7 +362,16 @@ internal sealed partial class LandingEpisodeCoordinator
         // Stationary ground-flag chatter is not a flight and is not retained.
         var stationaryChatter = rejectedContact && _contactContinuity.RejectedStationaryChatter;
         if (stationaryChatter)
-        { _lastChatterSequence = sample.Sequence; _lastChatterSegment = sample.FlightSegment; _lastChatterTime = sampleTime; }
+        {
+            if (!_lastChatter.SameInstant(sample.FlightSegment, sampleTime)) _previousChatter = _lastChatter;
+            _lastChatter = new ChatterBoundary(sample.Sequence, sample.FlightSegment, sampleTime);
+        }
+        else if (isContact && _lastChatter.SameInstant(sample.FlightSegment, sampleTime))
+        {
+            // A revision of the rejected return made it a contact.
+            _lastChatter = _previousChatter;
+            _previousChatter = ChatterBoundary.None;
+        }
         var diagnosticContact = rejectedContact && !stationaryChatter && HasActiveAirbornePreRoll(sample);
         var wasRecording = _episodeSamples != null;
         var startedNow = false;
@@ -355,7 +397,7 @@ internal sealed partial class LandingEpisodeCoordinator
             _requireReplayHandoffHistory = false;
             var history = TelemetryDeduplicator.Deduplicate(TelemetryAnalysisFrames.Prepare(
                 (IReadOnlyList<TelemetrySample>?)_episodeSamples ?? Array.Empty<TelemetrySample>()));
-            if (_awaitingRecoveryFlight && !TouchdownAnalysis.HasSettledAfterRecovery(history))
+            if (_awaitingRecoveryFlight && !TouchdownAnalysis.HasSettledAfterRecovery(history) && !SettledBeforeChatter(sample))
             {
                 // Spawn settling can repeat. Never impose the replay fit
                 // requirements on a later approach or an ordinary bounce.
@@ -485,17 +527,7 @@ internal sealed partial class LandingEpisodeCoordinator
         _episodeControlSources = _controlInputSources().ToArray();
         _recordedContacts.Clear();
         _episodeSamples = new List<TelemetrySample>(_preRoll.Count + 4096);
-        var chatterTrimmed = 0;
-        if (!double.IsNaN(_lastChatterTime))
-        {
-            var index = 0;
-            foreach (var sample in _preRoll)
-            {
-                index++;
-                if (sample.Sequence == _lastChatterSequence && sample.FlightSegment == _lastChatterSegment && TimeOf(sample) == _lastChatterTime)
-                    chatterTrimmed = index;
-            }
-        }
+        var chatterTrimmed = ChatterPreRollCount();
         foreach (var sample in _preRoll.Skip(chatterTrimmed))
         {
             _episodeSamples.Add(sample);
@@ -682,9 +714,22 @@ internal sealed partial class LandingEpisodeCoordinator
                sample.VelocityWorldYFps <= CaptureStartDescentFps;
     }
 
+    /// <summary>
+    /// Recovery evidence that a capture left out with the chatter before it:
+    /// the aircraft had settled in this segment before the rejected chatter.
+    /// </summary>
+    private bool SettledBeforeChatter(TelemetrySample trigger)
+    {
+        var count = ChatterPreRollCount();
+        if (count == 0) return false;
+        var prefix = _preRoll.Take(count).Where(s => s.FlightSegment == trigger.FlightSegment).ToArray();
+        return TouchdownAnalysis.HasSettledAfterRecovery(TelemetryDeduplicator.Deduplicate(TelemetryAnalysisFrames.Prepare(prefix)));
+    }
+
     private bool HasActiveAirbornePreRoll(TelemetrySample trigger)
     {
-        foreach (var sample in _preRoll)
+        // Rejected chatter is not flight evidence.
+        foreach (var sample in _preRoll.Skip(ChatterPreRollCount()))
         {
             if (sample.FlightSegment == trigger.FlightSegment &&
                 sample.MotionSimulation && !sample.OnGround &&

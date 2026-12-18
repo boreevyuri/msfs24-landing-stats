@@ -40,20 +40,35 @@ internal sealed class TelemetryStationaryGroundChatter
 
     private State _state = State.Empty;
     // A same-instant numeric revision replaces the previous delivery, as offline
-    // deduplication keeps only the last one. Live-only: a checkpoint restores
-    // the state after the last delivery, and the next delivery starts afresh.
+    // deduplication keeps only the last one: the state before that delivery and
+    // its discrete identity are kept, including across checkpoints.
     private State _beforeLast = State.Empty;
     private TelemetrySample? _last;
+
+    /// <summary>Whether the sample replaces the previous delivery at the same instant.</summary>
+    public bool IsRevisionOfLast(TelemetrySample sample) =>
+        _last != null && TelemetryDeduplicator.SameDiscreteState(_last, sample) &&
+        Math.Abs(TelemetryAnalysisFrames.TimeOf(_last) - TelemetryAnalysisFrames.TimeOf(sample)) <= TelemetryDeduplicator.TimeToleranceSeconds;
+
+    /// <summary>Ends any rest at this delivery; a same-instant revision can still undo that.</summary>
+    public void Interrupt(TelemetrySample sample)
+    {
+        Deliver(sample);
+        _state = State.Empty;
+    }
+
+    private void Deliver(TelemetrySample sample)
+    {
+        if (IsRevisionOfLast(sample)) _state = _beforeLast;
+        _beforeLast = _state;
+        _last = Key(sample);
+    }
 
     /// <summary>Observes an active-physics sample. Returns true for the ground sample that ends a chatter run.</summary>
     public bool Observe(TelemetrySample sample)
     {
         var time = TelemetryAnalysisFrames.TimeOf(sample);
-        if (_last != null && TelemetryDeduplicator.SameDiscreteState(_last, sample) &&
-            Math.Abs(TelemetryAnalysisFrames.TimeOf(_last) - time) <= TelemetryDeduplicator.TimeToleranceSeconds)
-            _state = _beforeLast;
-        _beforeLast = _state;
-        _last = sample;
+        Deliver(sample);
         if (!sample.MotionSimulation)
         {
             _state = State.Empty;
@@ -120,7 +135,51 @@ internal sealed class TelemetryStationaryGroundChatter
 
     public void WriteCheckpoint(BinaryWriter writer)
     {
-        var s = _state;
+        Write(writer, _state);
+        Write(writer, _beforeLast);
+        writer.Write(_last != null);
+        if (_last == null) return;
+        writer.Write(TelemetryAnalysisFrames.TimeOf(_last)); writer.Write(_last.FlightSegment); writer.Write((int)_last.SimulatorState);
+        writer.Write(_last.MotionSimulation); writer.Write(_last.OnGround); writer.Write(_last.AnalysisPauseReposition);
+        writer.Write(_last.LatitudeDegrees); writer.Write(_last.LongitudeDegrees); writer.Write(_last.PlaneAltitudeFeet);
+        writer.Write(_last.SourceEvidence != null);
+        if (_last.SourceEvidence != null) ReplaySourceEvidenceCodec.Write(writer, _last.SourceEvidence);
+    }
+
+    public void RestoreCheckpoint(BinaryReader reader, AircraftSourcePolicy policy = default)
+    {
+        var state = Read(reader);
+        var beforeLast = Read(reader);
+        TelemetrySample? last = null;
+        if (ReadBoolean(reader))
+        {
+            last = new TelemetrySample
+            {
+                SimulationTimeSeconds = reader.ReadDouble(), FlightSegment = reader.ReadInt64(),
+                SimulatorState = (TelemetrySimulatorState)reader.ReadInt32(),
+                MotionSimulation = ReadBoolean(reader), OnGround = ReadBoolean(reader), AnalysisPauseReposition = ReadBoolean(reader),
+                LatitudeDegrees = reader.ReadDouble(), LongitudeDegrees = reader.ReadDouble(), PlaneAltitudeFeet = reader.ReadDouble(),
+            };
+            last.HostElapsedSeconds = last.SimulationTimeSeconds;
+            if (ReadBoolean(reader)) last.SourceEvidence = policy.Apply(ReplaySourceEvidenceCodec.Read(reader));
+            if (double.IsInfinity(last.SimulationTimeSeconds) || last.FlightSegment < 0 || !Enum.IsDefined(typeof(TelemetrySimulatorState), last.SimulatorState))
+                throw new InvalidDataException("Invalid stationary ground-chatter revision boundary.");
+        }
+        _state = state;
+        _beforeLast = beforeLast;
+        _last = last;
+    }
+
+    private static TelemetrySample Key(TelemetrySample sample) => new TelemetrySample
+    {
+        SimulationTimeSeconds = TelemetryAnalysisFrames.TimeOf(sample), HostElapsedSeconds = TelemetryAnalysisFrames.TimeOf(sample),
+        FlightSegment = sample.FlightSegment, SimulatorState = sample.SimulatorState, MotionSimulation = sample.MotionSimulation,
+        OnGround = sample.OnGround, AnalysisPauseReposition = sample.AnalysisPauseReposition, LatitudeDegrees = sample.LatitudeDegrees,
+        LongitudeDegrees = sample.LongitudeDegrees, PlaneAltitudeFeet = sample.PlaneAltitudeFeet, SourceEvidence = sample.SourceEvidence,
+    };
+
+    private static void Write(BinaryWriter writer, State s)
+    {
         writer.Write(s.RestStart);
         writer.Write(s.AnchorTime);
         s.Rest.Write(writer);
@@ -131,7 +190,7 @@ internal sealed class TelemetryStationaryGroundChatter
         writer.Write(s.LastTime);
     }
 
-    public void RestoreCheckpoint(BinaryReader reader)
+    private static State Read(BinaryReader reader)
     {
         var s = State.Empty;
         s.RestStart = reader.ReadDouble();
@@ -149,8 +208,7 @@ internal sealed class TelemetryStationaryGroundChatter
             (!known && (s.Rest.Any || s.Ground.Any)) || (s.StationaryRun && (!s.Airborne || !known)) || (!observed && s.Airborne) ||
             double.IsInfinity(s.LastTime))
             throw new InvalidDataException("Invalid stationary ground-chatter checkpoint.");
-        _state = _beforeLast = s;
-        _last = null;
+        return s;
     }
 
     private static bool Settled(State s, Pose pose) =>

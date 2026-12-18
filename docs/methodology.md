@@ -131,11 +131,15 @@ is not a contact when all of the following hold:
   height channel rises more than 0.1 ft (about 3 cm) above the last grounded sample.
 
 Numeric revisions of one instant replace the earlier delivery, as deduplication
-does. Each rejection is journalled as `stationary_ground_chatter_rejected`; it
+does, also across a recorder checkpoint and for a return or departure rejection
+that a revision reverses. Released physics applies the rule as well, so a
+one-frame chatter run after a freeze is chatter rather than an unverified flight.
+Each rejection is journalled as `stationary_ground_chatter_rejected`; it
 creates no diagnostic capture, does not restart the post-contact window and does
 not end a pending replay or recovery handoff. A capture never copies pre-roll up
 to the latest rejected chatter, so its analysis cannot see that chatter without
-the rest before it. A capture that starts airborne, missing speed, height or
+the rest before it; that chatter is no flight evidence for a diagnostic capture,
+and recovery settling before it still counts. A capture that starts airborne, missing speed, height or
 attitude channels (legacy 22-column captures have no altitude or heading), and
 transitions within the first 3 seconds after a touchdown keep the ordinary rule,
 so a bounce or settling right after a landing is still a contact. A rollout
