@@ -44,6 +44,8 @@ internal sealed class TelemetryStationaryGroundChatter
     // its discrete identity are kept, including across checkpoints.
     private State _beforeLast = State.Empty;
     private TelemetrySample? _last;
+    // One reused key: a TelemetrySample allocates its channel arrays.
+    private readonly TelemetrySample _key = new TelemetrySample();
 
     /// <summary>Whether the sample replaces the previous delivery at the same instant.</summary>
     public bool IsRevisionOfLast(TelemetrySample sample) =>
@@ -61,7 +63,7 @@ internal sealed class TelemetryStationaryGroundChatter
     {
         if (IsRevisionOfLast(sample)) _state = _beforeLast;
         _beforeLast = _state;
-        _last = Key(sample);
+        _last = Key(_key, sample);
     }
 
     /// <summary>Observes an active-physics sample. Returns true for the ground sample that ends a chatter run.</summary>
@@ -153,15 +155,12 @@ internal sealed class TelemetryStationaryGroundChatter
         TelemetrySample? last = null;
         if (ReadBoolean(reader))
         {
-            last = new TelemetrySample
-            {
-                SimulationTimeSeconds = reader.ReadDouble(), FlightSegment = reader.ReadInt64(),
-                SimulatorState = (TelemetrySimulatorState)reader.ReadInt32(),
-                MotionSimulation = ReadBoolean(reader), OnGround = ReadBoolean(reader), AnalysisPauseReposition = ReadBoolean(reader),
-                LatitudeDegrees = reader.ReadDouble(), LongitudeDegrees = reader.ReadDouble(), PlaneAltitudeFeet = reader.ReadDouble(),
-            };
-            last.HostElapsedSeconds = last.SimulationTimeSeconds;
-            if (ReadBoolean(reader)) last.SourceEvidence = policy.Apply(ReplaySourceEvidenceCodec.Read(reader));
+            last = _key;
+            last.SimulationTimeSeconds = last.HostElapsedSeconds = reader.ReadDouble(); last.FlightSegment = reader.ReadInt64();
+            last.SimulatorState = (TelemetrySimulatorState)reader.ReadInt32();
+            last.MotionSimulation = ReadBoolean(reader); last.OnGround = ReadBoolean(reader); last.AnalysisPauseReposition = ReadBoolean(reader);
+            last.LatitudeDegrees = reader.ReadDouble(); last.LongitudeDegrees = reader.ReadDouble(); last.PlaneAltitudeFeet = reader.ReadDouble();
+            last.SourceEvidence = ReadBoolean(reader) ? policy.Apply(ReplaySourceEvidenceCodec.Read(reader)) : null;
             if (double.IsInfinity(last.SimulationTimeSeconds) || last.FlightSegment < 0 || !Enum.IsDefined(typeof(TelemetrySimulatorState), last.SimulatorState))
                 throw new InvalidDataException("Invalid stationary ground-chatter revision boundary.");
         }
@@ -170,13 +169,14 @@ internal sealed class TelemetryStationaryGroundChatter
         _last = last;
     }
 
-    private static TelemetrySample Key(TelemetrySample sample) => new TelemetrySample
+    private static TelemetrySample Key(TelemetrySample key, TelemetrySample sample)
     {
-        SimulationTimeSeconds = TelemetryAnalysisFrames.TimeOf(sample), HostElapsedSeconds = TelemetryAnalysisFrames.TimeOf(sample),
-        FlightSegment = sample.FlightSegment, SimulatorState = sample.SimulatorState, MotionSimulation = sample.MotionSimulation,
-        OnGround = sample.OnGround, AnalysisPauseReposition = sample.AnalysisPauseReposition, LatitudeDegrees = sample.LatitudeDegrees,
-        LongitudeDegrees = sample.LongitudeDegrees, PlaneAltitudeFeet = sample.PlaneAltitudeFeet, SourceEvidence = sample.SourceEvidence,
-    };
+        key.SimulationTimeSeconds = key.HostElapsedSeconds = TelemetryAnalysisFrames.TimeOf(sample);
+        key.FlightSegment = sample.FlightSegment; key.SimulatorState = sample.SimulatorState; key.MotionSimulation = sample.MotionSimulation;
+        key.OnGround = sample.OnGround; key.AnalysisPauseReposition = sample.AnalysisPauseReposition; key.LatitudeDegrees = sample.LatitudeDegrees;
+        key.LongitudeDegrees = sample.LongitudeDegrees; key.PlaneAltitudeFeet = sample.PlaneAltitudeFeet; key.SourceEvidence = sample.SourceEvidence;
+        return key;
+    }
 
     private static void Write(BinaryWriter writer, State s)
     {
